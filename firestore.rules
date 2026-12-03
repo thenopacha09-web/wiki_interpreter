@@ -1,0 +1,80 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function to verify admin status
+    function isAdmin() {
+      return request.auth != null && (
+        request.auth.token.role == 'admin' ||
+        request.auth.token.email == 'kc13-0154@unphu.edu.do'
+      );
+    }
+
+    // Terms: Public read for certified interpreters; admin or creator updates/deletes
+    match /terms/{termId} {
+      allow read: if true;
+      allow create: if isAdmin() || (
+        request.auth != null
+        && request.resource.data.termEng is string
+        && request.resource.data.termSpa is string
+      );
+      allow update, delete: if isAdmin() || (request.auth != null && resource.data.createdBy == request.auth.uid);
+    }
+
+    // User profiles & personal favorites (prevent self-escalation to admin role)
+    match /users/{userId} {
+      allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && (!('role' in request.resource.data) || request.resource.data.role == 'community' || isAdmin());
+      allow update: if isAdmin() || (
+        request.auth != null
+        && request.auth.uid == userId
+        && (!('role' in request.resource.data) || request.resource.data.role == resource.data.role)
+      );
+      allow delete: if isAdmin();
+
+      match /favorites/{docId} {
+        allow read, write: if request.auth != null && (request.auth.uid == userId || isAdmin());
+      }
+    }
+
+    // Editorial Support Tickets & Term Inquiries
+    match /support_tickets/{ticketId} {
+      allow read: if isAdmin() || (
+        request.auth != null && (
+          resource.data.uid == request.auth.uid ||
+          resource.data.userEmail == request.auth.token.email
+        )
+      );
+      allow create: if request.auth != null && request.resource.data.subject is string;
+      allow update: if isAdmin() || (
+        request.auth != null && (
+          resource.data.uid == request.auth.uid ||
+          resource.data.userEmail == request.auth.token.email
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Edit Queue Proposals
+    match /edit_queue/{queueId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+      allow update, delete: if isAdmin();
+    }
+
+    // Industry Standards & Clinical/Courtroom Resources
+    match /resources/{resourceId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Zero-Result Search Gaps Tracking
+    match /zero_result_gaps/{gapId} {
+      allow read: if isAdmin();
+      allow create, update: if request.auth != null;
+      allow delete: if isAdmin();
+    }
+  }
+}
