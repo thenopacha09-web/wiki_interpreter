@@ -4,7 +4,7 @@ import fs from "fs";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Modality, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -13,16 +13,31 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // ==================== SERVER AUTH & DATA STORE ====================
-const OWNER_ADMIN_EMAIL = (process.env.OWNER_ADMIN_EMAIL || "kc13-0154@unphu.edu.do").trim().toLowerCase();
-const AUTH_SECRET = process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim().length >= 16
-  ? process.env.AUTH_SECRET.trim()
-  : crypto.randomBytes(32).toString("hex");
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SESSION_COOKIE_NAME = "maestro_session";
-
 const DATA_DIR = path.join(process.cwd(), ".maestro_data");
+const SECRET_FILE = path.join(DATA_DIR, ".session_secret");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
 const GLOSSARY_FILE = path.join(DATA_DIR, "glossary.json");
+
+function getOrCreateSigningKey(): string {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(SECRET_FILE)) {
+      const existing = fs.readFileSync(SECRET_FILE, "utf8").trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    fs.writeFileSync(SECRET_FILE, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString("hex");
+  }
+}
+
+const AUTH_SECRET = getOrCreateSigningKey();
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE_NAME = "maestro_session";
 
 type ServerUserRole = "admin" | "community";
 
@@ -598,7 +613,7 @@ async function startServer() {
     const hasAdmin = usersStore.some((u) => u.role === "admin");
     res.json({
       hasAdmin,
-      ownerAdminEmail: OWNER_ADMIN_EMAIL,
+      totalUsers: usersStore.length,
     });
   });
 
@@ -634,13 +649,13 @@ async function startServer() {
     }
 
     const hasAdmin = usersStore.some((u) => u.role === "admin");
-    const isClaimingInitialAdmin = !hasAdmin && emailLower === OWNER_ADMIN_EMAIL;
+    const isClaimingInitialAdmin = !hasAdmin;
 
     let assignedRole: ServerUserRole = "community";
     if (isClaimingInitialAdmin) {
       if (password.length < 8) {
         return res.status(400).json({
-          error: "Administrator password must be at least 8 characters.",
+          error: "Initial superadmin password must be at least 8 characters.",
         });
       }
       assignedRole = "admin";
@@ -923,7 +938,7 @@ async function startServer() {
         });
 
         const response = await ai.models.generateContent({
-          model: "gemini-2.5-flash",
+          model: "gemini-4-hydrogen",
           contents: `You are an expert master interpreter and terminologist specializing in ${domain} domain translating between ${sourceLang} and ${targetLang}.
 Provide a thorough, highly accurate professional breakdown for the term "${text}".
 
@@ -946,6 +961,7 @@ Return JSON with:
 - culturalNotes: Dialectal nuances, regional variations, or false cognates
 - regionalTags: 2-4 uppercase tags (e.g. ["CLINICAL", "OTOLARYNGOLOGY"] or ["US FEDERAL", "CRIMINAL LAW"])`,
           config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
@@ -979,7 +995,7 @@ Return JSON with:
     return res.json({ result: fallback, source: "knowledge_base" });
   });
 
-  // AI TTS Pronunciation
+  // AI TTS Pronunciation (Gemini Free Tier)
   app.post("/api/gemini/tts", async (req, res) => {
     const { text, voiceName = "Kore" } = req.body;
     if (!text) {
@@ -989,8 +1005,9 @@ Return JSON with:
     const apiKey = process.env.GEMINI_API_KEY;
     if (apiKey && apiKey.trim().length > 0) {
       try {
-        const ai = new GoogleGenAI({
+        const ttsAi = new GoogleGenAI({
           apiKey,
+          apiVersion: "v1beta",
           httpOptions: {
             headers: {
               "User-Agent": "aistudio-build",
@@ -998,11 +1015,23 @@ Return JSON with:
           },
         });
 
-        const response = await ai.models.generateContent({
-          model: "gemini-3.1-flash-tts-preview",
-          contents: [{ parts: [{ text: `Say clearly in a professional interpreter voice: ${text}` }] }],
+        const response = await ttsAi.models.generateContent({
+          model: "gemini-3.8-flash-lite-tts",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Say clearly in a professional interpreter voice: ${text}`,
+                  speechMetadata: {
+                    style: "Clear, neutral, articulate professional interpreter pronunciation",
+                  },
+                },
+              ],
+            },
+          ],
           config: {
-            responseModalities: [Modality.AUDIO],
+            responseModalities: ["AUDIO"],
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: { voiceName },

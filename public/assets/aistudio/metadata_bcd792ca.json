@@ -1,0 +1,6 @@
+{
+  "name": "Wiki Interpreter",
+  "description": "A specialized terminology platform, search & governance engine, and collaborative glossaries for professional medical, legal, financial, insurance, 911 emergency, law enforcement, and aviation interpreters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

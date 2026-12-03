@@ -53,15 +53,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
     fetchBootstrapStatus()
       .then((status) => {
         setBootstrap(status);
+        if (!status.hasAdmin) {
+          setActiveTab("register");
+        }
       })
       .catch(() => {
         // Ignore status check failures cleanly
       });
   }, []);
 
-  const isClaimingInitialAdmin =
-    Boolean(bootstrap && !bootstrap.hasAdmin) &&
-    regEmail.trim().toLowerCase() === (bootstrap?.ownerAdminEmail || "").toLowerCase();
+  const isClaimingInitialAdmin = Boolean(bootstrap && !bootstrap.hasAdmin);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -325,6 +326,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {/* TAB 2: CREATE ACCOUNT */}
         {activeTab === "register" && (
           <form onSubmit={handleRegisterSubmit} className="flex flex-col gap-4">
+            {isClaimingInitialAdmin && (
+              <div className="p-3 bg-amber-500/10 border border-amber-500/30 text-amber-950 rounded-xl text-xs flex items-start gap-2">
+                <span className="material-symbols-outlined text-[18px] text-amber-700 shrink-0 mt-0.5">
+                  admin_panel_settings
+                </span>
+                <div>
+                  <span className="font-bold block">
+                    {language === "es"
+                      ? "Configuración inicial: Superadministrador"
+                      : "Initial Setup: Superadmin Account"}
+                  </span>
+                  <span className="opacity-90">
+                    {language === "es"
+                      ? "El primer usuario registrado en esta instancia recibirá automáticamente permisos de Superadministrador. Los siguientes usuarios se registrarán como colaboradores."
+                      : "The first account registered on this instance automatically receives Superadmin privileges. Subsequent sign-ups register as community interpreters."}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="text-xs font-bold text-on-surface-variant block mb-1">

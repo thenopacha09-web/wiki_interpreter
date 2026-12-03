@@ -756,7 +756,7 @@ export function App() {
         status: "Open",
         createdAt: new Date().toLocaleDateString(),
         userEmail: currentUser?.email || "interpreter@domain.org",
-        adminEmail: "kc13-0154@unphu.edu.do",
+        adminEmail: "editorial-admin@wiki-interpreter.org",
       };
       setSupportTickets((prev) => [newTicket, ...prev]);
       DatabaseService.saveSupportTicket(newTicket);
@@ -796,7 +796,7 @@ export function App() {
       status: "Open",
       createdAt: new Date().toLocaleDateString(),
       userEmail: currentUser?.email || "interpreter@domain.org",
-      adminEmail: "kc13-0154@unphu.edu.do",
+      adminEmail: "editorial-admin@wiki-interpreter.org",
     };
     setSupportTickets((prev) => [newTicket, ...prev]);
     DatabaseService.saveSupportTicket(newTicket);

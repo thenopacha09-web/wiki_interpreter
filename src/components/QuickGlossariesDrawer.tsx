@@ -6,6 +6,7 @@ interface QuickGlossariesDrawerProps {
   onClose: () => void;
   allTerms: Term[];
   onTogglePin?: (termId: string) => void;
+  onAddQuickTerm?: (termEng: string, termSpa: string, domainStr: string) => void;
   onSelectTerm?: (term: Term) => void;
   language?: AppLanguage;
 }

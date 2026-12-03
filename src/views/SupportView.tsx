@@ -38,14 +38,14 @@ export const SupportView: React.FC<SupportViewProps> = ({
             t.userEmail?.toLowerCase() === currentUser!.email.toLowerCase()
         );
 
-  const pendingTickets = myTickets.filter((t) => t.status !== "Resolved" && t.status !== "Closed");
+  const pendingTickets = myTickets.filter((t) => t.status !== "Resolved");
   const openTickets = myTickets.filter((t) => t.status === "Open");
   const inProgressTickets = myTickets.filter((t) => t.status === "In Progress");
   const resolvedTickets = myTickets.filter((t) => t.status === "Resolved");
 
   const displayedTickets = myTickets.filter((t) => {
     if (statusFilter === "all") return true;
-    if (statusFilter === "pending") return t.status !== "Resolved" && t.status !== "Closed";
+    if (statusFilter === "pending") return t.status !== "Resolved";
     return t.status === statusFilter;
   });
   
@@ -94,7 +94,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
       priority,
       description: description.trim(),
       userEmail: emailToUse,
-      adminEmail: "kc13-0154@unphu.edu.do",
+      adminEmail: "editorial-admin@wiki-interpreter.org",
       copySentToUser: true,
     });
 

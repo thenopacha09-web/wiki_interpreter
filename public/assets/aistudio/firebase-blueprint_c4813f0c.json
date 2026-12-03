@@ -1,0 +1,79 @@
+{
+  "name": "Maestro Interpreter Glossary - Beta Tier Database",
+  "version": "1.0.0",
+  "schema": {
+    "terms": {
+      "id": "string",
+      "domain": "string (Legal, Medical, Financial, Social, Technical)",
+      "glossaryId": "string",
+      "termEng": "string",
+      "termSpa": "string",
+      "pos": "string",
+      "definition": "string",
+      "contextSentenceEng": "string",
+      "contextSentenceSpa": "string",
+      "tags": "array<string>",
+      "isQuickPinned": "boolean",
+      "isFavorite": "boolean",
+      "regionalTag": "string",
+      "updatedAt": "string (timestamp)"
+    },
+    "users": {
+      "id": "string",
+      "name": "string",
+      "email": "string",
+      "role": "string (admin | editor | community)",
+      "certTitle": "string",
+      "primaryDomain": "string",
+      "favorites": {
+        "termIds": "array<string>",
+        "updatedAt": "string"
+      }
+    },
+    "support_tickets": {
+      "id": "string",
+      "subject": "string",
+      "category": "string",
+      "priority": "string",
+      "description": "string",
+      "status": "string (Open | In Review | Resolved | Closed)",
+      "createdAt": "string",
+      "userEmail": "string",
+      "adminEmail": "string",
+      "responses": [
+        {
+          "author": "string",
+          "message": "string",
+          "timestamp": "string"
+        }
+      ]
+    },
+    "edit_queue": {
+      "id": "string",
+      "term": "string",
+      "suggestedAlt": "string",
+      "regionalTag": "string",
+      "status": "string (pending | approved | rejected)",
+      "submittedBy": "string",
+      "submittedAt": "string"
+    },
+    "resources": {
+      "id": "string",
+      "title": "string",
+      "titleSpa": "string",
+      "domain": "string",
+      "type": "string",
+      "issuingBody": "string",
+      "year": "number",
+      "summaryEng": "string",
+      "summarySpa": "string",
+      "keyTermsCovered": "array<string>"
+    }
+  },
+  "betaTierLimits": {
+    "maxDailySearches": 200,
+    "maxDailyAiQueries": 30,
+    "maxCustomTerms": 50,
+    "maxPendingProposals": 15
+  }
+}

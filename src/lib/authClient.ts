@@ -51,7 +51,7 @@ async function apiFetch<T = any>(
 
 export interface BootstrapStatus {
   hasAdmin: boolean;
-  ownerAdminEmail: string;
+  totalUsers: number;
 }
 
 export async function fetchBootstrapStatus(): Promise<BootstrapStatus> {

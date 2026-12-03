@@ -828,7 +828,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 {language === "es" ? "PANEL DE GOBERNANZA Y CURACIÓN" : "GOVERNANCE & CURATION DESK"}
               </span>
               <span className="text-[10px] font-mono bg-amber-500/20 text-amber-900 font-bold px-2 py-0.5 rounded-full">
-                {currentUser?.email || "kc13-0154@unphu.edu.do"}
+                {currentUser?.email || "Administrator"}
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-on-surface tracking-tight mt-0.5">
