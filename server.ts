@@ -2,23 +2,30 @@ import express, { Request, Response, NextFunction } from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
-import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import dotenv from "dotenv";
+import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin/app";
+import { Firestore, getFirestore } from "firebase-admin/firestore";
 
 dotenv.config();
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 // ==================== SERVER AUTH & DATA STORE ====================
 const DATA_DIR = path.join(process.cwd(), ".maestro_data");
 const SECRET_FILE = path.join(DATA_DIR, ".session_secret");
-const USERS_FILE = path.join(DATA_DIR, "users.json");
-const GLOSSARY_FILE = path.join(DATA_DIR, "glossary.json");
 
 function getOrCreateSigningKey(): string {
+  const configuredSecret = process.env.SESSION_SECRET;
+  if (configuredSecret) {
+    if (configuredSecret.length < 32) {
+      throw new Error("SESSION_SECRET must contain at least 32 characters.");
+    }
+    return configuredSecret;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("SESSION_SECRET must be configured in production.");
+  }
+
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -30,14 +37,30 @@ function getOrCreateSigningKey(): string {
     const generated = crypto.randomBytes(32).toString("hex");
     fs.writeFileSync(SECRET_FILE, generated, { mode: 0o600 });
     return generated;
-  } catch {
-    return crypto.randomBytes(32).toString("hex");
+  } catch (error) {
+    throw new Error("Unable to load or persist the local session signing key.", { cause: error });
   }
 }
 
 const AUTH_SECRET = getOrCreateSigningKey();
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_COOKIE_NAME = "maestro_session";
+
+const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+const serviceAccount = serviceAccountJson
+  ? JSON.parse(serviceAccountJson) as { project_id?: string; private_key?: string }
+  : null;
+if (serviceAccount?.private_key) {
+  serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, "\n");
+}
+
+const adminApp = getApps()[0] || initializeApp({
+  credential: serviceAccount ? cert(serviceAccount as Parameters<typeof cert>[0]) : applicationDefault(),
+  ...(process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || serviceAccount?.project_id
+    ? { projectId: process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || serviceAccount?.project_id }
+    : {}),
+});
+const firestore: Firestore = getFirestore(adminApp);
 
 type ServerUserRole = "admin" | "community";
 
@@ -56,74 +79,119 @@ interface StoredUser {
   lastLoginAt?: string;
 }
 
-interface SharedGlossaryStore {
-  terms: any[] | null;
+interface SharedGlossaryMetadata {
   updatedAt: string | null;
   updatedBy: string | null;
 }
 
-function ensureDataDir() {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+const usersCollection = firestore.collection("users");
+const termsCollection = firestore.collection("terms");
+const glossaryMetadataRef = firestore.collection("system").doc("glossary");
+const bootstrapMetadataRef = firestore.collection("system").doc("bootstrap");
+const emailIndexCollection = firestore.collection("user_emails");
+
+async function getUsers(): Promise<StoredUser[]> {
+  const snapshot = await usersCollection.get();
+  return snapshot.docs.map((userDoc) => userDoc.data() as StoredUser);
+}
+
+async function getUserById(id: string): Promise<StoredUser | null> {
+  const snapshot = await usersCollection.doc(id).get();
+  return snapshot.exists ? snapshot.data() as StoredUser : null;
+}
+
+async function getUserByEmail(emailLower: string): Promise<StoredUser | null> {
+  const snapshot = await usersCollection.where("emailLower", "==", emailLower).limit(1).get();
+  return snapshot.empty ? null : snapshot.docs[0].data() as StoredUser;
+}
+
+async function saveUser(user: StoredUser): Promise<void> {
+  const userRef = usersCollection.doc(user.id);
+  const emailRef = emailIndexCollection.doc(
+    crypto.createHash("sha256").update(user.emailLower).digest("hex")
+  );
+  await firestore.runTransaction(async (transaction) => {
+    const userSnapshot = await transaction.get(userRef);
+    const emailSnapshot = await transaction.get(emailRef);
+    if (emailSnapshot.exists && emailSnapshot.get("uid") !== user.id) {
+      throw new Error("An account with this email already exists.");
     }
-  } catch {
-    // fallback to memory-only if filesystem is read-only
-  }
-}
 
-function loadUsersFromDisk(): StoredUser[] {
-  try {
-    if (fs.existsSync(USERS_FILE)) {
-      const raw = fs.readFileSync(USERS_FILE, "utf8");
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+    const previousEmailLower = userSnapshot.exists
+      ? userSnapshot.get("emailLower") as string | undefined
+      : undefined;
+    const previousEmailRef = previousEmailLower && previousEmailLower !== user.emailLower
+      ? emailIndexCollection.doc(
+          crypto.createHash("sha256").update(previousEmailLower).digest("hex")
+        )
+      : null;
+    const previousEmailSnapshot = previousEmailRef
+      ? await transaction.get(previousEmailRef)
+      : null;
+
+    transaction.set(userRef, user);
+    transaction.set(emailRef, {
+      uid: user.id,
+      emailLower: user.emailLower,
+      updatedAt: new Date().toISOString(),
+    });
+    if (previousEmailRef && previousEmailSnapshot?.get("uid") === user.id) {
+      transaction.delete(previousEmailRef);
     }
-  } catch {
-    // ignore read errors
-  }
-  return [];
+  });
 }
 
-function saveUsersToDisk(users: StoredUser[]) {
-  try {
-    ensureDataDir();
-    fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), "utf8");
-  } catch {
-    // ignore write errors
-  }
+async function getTerms(): Promise<Record<string, unknown>[]> {
+  const snapshot = await termsCollection.get();
+  return snapshot.docs.map((termDoc) => ({ ...termDoc.data(), id: termDoc.id }));
 }
 
-function loadGlossaryFromDisk(): SharedGlossaryStore {
-  try {
-    if (fs.existsSync(GLOSSARY_FILE)) {
-      const raw = fs.readFileSync(GLOSSARY_FILE, "utf8");
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.terms)) {
-        return {
-          terms: parsed.terms,
-          updatedAt: parsed.updatedAt || null,
-          updatedBy: parsed.updatedBy || null,
-        };
-      }
+function isValidTermArray(value: unknown): value is Record<string, unknown>[] {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<string>();
+  return value.every((term) => {
+    if (
+      !term ||
+      typeof term !== "object" ||
+      typeof term.id !== "string" ||
+      !term.id.trim() ||
+      term.id.includes("/") ||
+      typeof term.termEng !== "string" ||
+      typeof term.termSpa !== "string" ||
+      ids.has(term.id)
+    ) {
+      return false;
     }
-  } catch {
-    // ignore read errors
-  }
-  return { terms: null, updatedAt: null, updatedBy: null };
+    ids.add(term.id);
+    return true;
+  });
 }
 
-function saveGlossaryToDisk(store: SharedGlossaryStore) {
-  try {
-    ensureDataDir();
-    fs.writeFileSync(GLOSSARY_FILE, JSON.stringify(store), "utf8");
-  } catch {
-    // ignore write errors
+async function saveTerms(terms: Record<string, unknown>[], updatedBy: string): Promise<string> {
+  const updatedAt = new Date().toISOString();
+  for (let offset = 0; offset < terms.length; offset += 400) {
+    const batch = firestore.batch();
+    for (const term of terms.slice(offset, offset + 400)) {
+      batch.set(termsCollection.doc(String(term.id)), term);
+    }
+    await batch.commit();
   }
+  const countSnapshot = await termsCollection.count().get();
+  await glossaryMetadataRef.set({
+    updatedAt,
+    updatedBy,
+    termCount: countSnapshot.data().count,
+  }, { merge: true });
+  return updatedAt;
 }
 
-let usersStore: StoredUser[] = loadUsersFromDisk();
-let glossaryStore: SharedGlossaryStore = loadGlossaryFromDisk();
+function asyncRoute(
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>
+) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    handler(req, res, next).catch(next);
+  };
+}
 
 function hashPassword(password: string, saltHex?: string): { salt: string; hash: string } {
   const salt = saltHex || crypto.randomBytes(16).toString("hex");
@@ -298,12 +366,13 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
       return res.status(403).json({ error: "Forbidden: invalid request origin" });
     }
   }
-  const liveUser = usersStore.find((u) => u.id === claims.uid);
-  if (!liveUser) {
-    return res.status(401).json({ error: "Session user no longer exists" });
-  }
-  req.authUser = liveUser;
-  return next();
+  getUserById(claims.uid).then((liveUser) => {
+    if (!liveUser) {
+      return res.status(401).json({ error: "Session user no longer exists" });
+    }
+    req.authUser = liveUser;
+    return next();
+  }).catch(next);
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -601,7 +670,7 @@ async function startServer() {
   const PORT = 3000;
 
   app.set("trust proxy", 1);
-  app.use(express.json({ limit: "250kb" }));
+  app.use(express.json({ limit: "25mb" }));
 
   // API Routes
   app.get("/api/health", (_req, res) => {
@@ -609,15 +678,16 @@ async function startServer() {
   });
 
   // ==================== AUTH & USER MANAGEMENT ROUTES ====================
-  app.get("/api/auth/bootstrap-status", (_req, res) => {
-    const hasAdmin = usersStore.some((u) => u.role === "admin");
+  app.get("/api/auth/bootstrap-status", asyncRoute(async (_req, res) => {
+    const users = await getUsers();
+    const hasAdmin = users.some((u) => u.role === "admin");
     res.json({
       hasAdmin,
-      totalUsers: usersStore.length,
+      totalUsers: users.length,
     });
-  });
+  }));
 
-  app.post("/api/auth/register", (req, res) => {
+  app.post("/api/auth/register", asyncRoute(async (req, res) => {
     const {
       name,
       email,
@@ -642,24 +712,7 @@ async function startServer() {
       return res.status(400).json({ error: "Please enter a valid email address." });
     }
 
-    if (usersStore.some((u) => u.emailLower === emailLower)) {
-      return res.status(409).json({
-        error: "An account with this email already exists. Please sign in instead.",
-      });
-    }
-
-    const hasAdmin = usersStore.some((u) => u.role === "admin");
-    const isClaimingInitialAdmin = !hasAdmin;
-
-    let assignedRole: ServerUserRole = "community";
-    if (isClaimingInitialAdmin) {
-      if (password.length < 8) {
-        return res.status(400).json({
-          error: "Initial superadmin password must be at least 8 characters.",
-        });
-      }
-      assignedRole = "admin";
-    } else if (password.length < 6) {
+    if (password.length < 6) {
       return res.status(400).json({
         error: "Password must be at least 6 characters.",
       });
@@ -667,33 +720,92 @@ async function startServer() {
 
     const { salt, hash } = hashPassword(password);
     const nowIso = new Date().toISOString();
-    const newUser: StoredUser = {
-      id: `u-${crypto.randomUUID()}`,
-      name: cleanName,
-      email: cleanEmail,
-      emailLower,
-      role: assignedRole,
-      certTitle:
-        typeof certTitle === "string" && certTitle.trim()
-          ? certTitle.trim().slice(0, 140)
-          : assignedRole === "admin"
-          ? "Chief Glossary Administrator & Senior Terminologist"
-          : "Certified Professional Interpreter",
-      primaryDomain:
-        typeof primaryDomain === "string" && primaryDomain.trim()
-          ? primaryDomain.trim().slice(0, 80)
-          : assignedRole === "admin"
-          ? "All Domains"
-          : "Legal & Medical",
-      avatarBg: assignedRole === "admin" ? "bg-amber-600" : "bg-primary",
-      passwordSalt: salt,
-      passwordHash: hash,
-      createdAt: nowIso,
-      lastLoginAt: nowIso,
-    };
+    const userId = `u-${crypto.randomUUID()}`;
+    const userRef = usersCollection.doc(userId);
+    const emailRef = emailIndexCollection.doc(
+      crypto.createHash("sha256").update(emailLower).digest("hex")
+    );
+    const registration = await firestore.runTransaction(async (transaction) => {
+      const emailIndexSnapshot = await transaction.get(emailRef);
+      if (emailIndexSnapshot.exists) return { error: "duplicate" as const };
 
-    usersStore.push(newUser);
-    saveUsersToDisk(usersStore);
+      const emailUserSnapshot = await transaction.get(
+        usersCollection.where("emailLower", "==", emailLower).limit(1)
+      );
+      if (!emailUserSnapshot.empty) return { error: "duplicate" as const };
+
+      const bootstrapSnapshot = await transaction.get(bootstrapMetadataRef);
+      let existingAdmin: StoredUser | null = null;
+      if (!bootstrapSnapshot.exists || bootstrapSnapshot.get("adminClaimed") !== true) {
+        const adminsSnapshot = await transaction.get(
+          usersCollection.where("role", "==", "admin").limit(1)
+        );
+        if (!adminsSnapshot.empty) {
+          existingAdmin = adminsSnapshot.docs[0].data() as StoredUser;
+        }
+      }
+
+      const isClaimingInitialAdmin =
+        (!bootstrapSnapshot.exists || bootstrapSnapshot.get("adminClaimed") !== true) &&
+        !existingAdmin;
+      if (isClaimingInitialAdmin && password.length < 8) {
+        return { error: "initial-admin-password" as const };
+      }
+      const assignedRole: ServerUserRole = isClaimingInitialAdmin ? "admin" : "community";
+      const newUser: StoredUser = {
+        id: userId,
+        name: cleanName,
+        email: cleanEmail,
+        emailLower,
+        role: assignedRole,
+        certTitle:
+          typeof certTitle === "string" && certTitle.trim()
+            ? certTitle.trim().slice(0, 140)
+            : assignedRole === "admin"
+            ? "Chief Glossary Administrator & Senior Terminologist"
+            : "Certified Professional Interpreter",
+        primaryDomain:
+          typeof primaryDomain === "string" && primaryDomain.trim()
+            ? primaryDomain.trim().slice(0, 80)
+            : assignedRole === "admin"
+            ? "All Domains"
+            : "Legal & Medical",
+        avatarBg: assignedRole === "admin" ? "bg-amber-600" : "bg-primary",
+        passwordSalt: salt,
+        passwordHash: hash,
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+      };
+
+      if (isClaimingInitialAdmin) {
+        transaction.set(bootstrapMetadataRef, {
+          adminClaimed: true,
+          adminId: userId,
+          claimedAt: nowIso,
+        });
+      } else if (existingAdmin) {
+        transaction.set(bootstrapMetadataRef, {
+          adminClaimed: true,
+          adminId: existingAdmin.id,
+          claimedAt: nowIso,
+        }, { merge: true });
+      }
+      transaction.create(userRef, newUser);
+      transaction.create(emailRef, { uid: userId, emailLower, createdAt: nowIso });
+      return { user: newUser };
+    });
+
+    if ("error" in registration) {
+      if (registration.error === "duplicate") {
+        return res.status(409).json({
+          error: "An account with this email already exists. Please sign in instead.",
+        });
+      }
+      return res.status(400).json({
+        error: "Initial superadmin password must be at least 8 characters.",
+      });
+    }
+    const newUser = registration.user;
 
     const token = signSessionToken(newUser);
     setSessionCookie(res, token, req);
@@ -701,22 +813,22 @@ async function startServer() {
       user: toSafePublicUser(newUser),
       token,
     });
-  });
+  }));
 
-  app.post("/api/auth/login", (req, res) => {
+  app.post("/api/auth/login", asyncRoute(async (req, res) => {
     const { email, password } = req.body || {};
     if (typeof email !== "string" || typeof password !== "string") {
       return res.status(400).json({ error: "Email and password are required." });
     }
 
     const emailLower = email.trim().toLowerCase();
-    const user = usersStore.find((u) => u.emailLower === emailLower);
+    const user = await getUserByEmail(emailLower);
     if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
       return res.status(401).json({ error: "Invalid email or password." });
     }
 
     user.lastLoginAt = new Date().toISOString();
-    saveUsersToDisk(usersStore);
+    await saveUser(user);
 
     const token = signSessionToken(user);
     setSessionCookie(res, token, req);
@@ -724,20 +836,20 @@ async function startServer() {
       user: toSafePublicUser(user),
       token,
     });
-  });
+  }));
 
   app.post("/api/auth/logout", (req, res) => {
     clearSessionCookie(res, req);
     return res.json({ ok: true });
   });
 
-  app.get("/api/auth/me", (req, res) => {
+  app.get("/api/auth/me", asyncRoute(async (req, res) => {
     const token = extractToken(req);
     const claims = token ? verifySessionToken(token) : null;
     if (!claims) {
       return res.json({ user: null });
     }
-    const liveUser = usersStore.find((u) => u.id === claims.uid);
+    const liveUser = await getUserById(claims.uid);
     if (!liveUser) {
       return res.json({ user: null });
     }
@@ -746,9 +858,9 @@ async function startServer() {
       user: toSafePublicUser(liveUser),
       token: refreshedToken,
     });
-  });
+  }));
 
-  app.patch("/api/auth/profile", requireAuth, (req: AuthenticatedRequest, res) => {
+  app.patch("/api/auth/profile", requireAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const {
       name,
@@ -773,10 +885,10 @@ async function startServer() {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmailLower)) {
         return res.status(400).json({ error: "Invalid email address." });
       }
-      if (
-        nextEmailLower !== user.emailLower &&
-        usersStore.some((u) => u.id !== user.id && u.emailLower === nextEmailLower)
-      ) {
+      const emailOwner = nextEmailLower !== user.emailLower
+        ? await getUserByEmail(nextEmailLower)
+        : null;
+      if (emailOwner && emailOwner.id !== user.id) {
         return res.status(409).json({ error: "That email address is already registered to another account." });
       }
       user.email = trimmedEmail;
@@ -808,36 +920,38 @@ async function startServer() {
       user.passwordHash = hash;
     }
 
-    saveUsersToDisk(usersStore);
+    await saveUser(user);
     const freshToken = signSessionToken(user);
     setSessionCookie(res, freshToken, req);
     return res.json({
       user: toSafePublicUser(user),
       token: freshToken,
     });
-  });
+  }));
 
   // ==================== ADMIN USER & ROLE MANAGEMENT ROUTES ====================
-  app.get("/api/admin/users", requireAdmin, (_req, res) => {
+  app.get("/api/admin/users", requireAdmin, asyncRoute(async (_req, res) => {
+    const users = await getUsers();
     res.json({
-      users: usersStore.map(toSafePublicUser),
+      users: users.map(toSafePublicUser),
     });
-  });
+  }));
 
-  app.patch("/api/admin/users/:id/role", requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.patch("/api/admin/users/:id/role", requireAdmin, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const targetId = req.params.id;
     const { role } = req.body || {};
     if (role !== "admin" && role !== "community") {
       return res.status(400).json({ error: "Invalid role. Expected 'admin' or 'community'." });
     }
 
-    const target = usersStore.find((u) => u.id === targetId);
+    const users = await getUsers();
+    const target = users.find((u) => u.id === targetId);
     if (!target) {
       return res.status(404).json({ error: "User not found." });
     }
 
     if (target.role === "admin" && role === "community") {
-      const otherAdmins = usersStore.filter((u) => u.role === "admin" && u.id !== target.id);
+      const otherAdmins = users.filter((u) => u.role === "admin" && u.id !== target.id);
       if (otherAdmins.length === 0) {
         return res.status(400).json({
           error: "Cannot demote the last remaining administrator.",
@@ -847,74 +961,250 @@ async function startServer() {
 
     target.role = role;
     target.avatarBg = role === "admin" ? "bg-amber-600" : "bg-primary";
-    saveUsersToDisk(usersStore);
+    await saveUser(target);
     return res.json({ user: toSafePublicUser(target) });
-  });
+  }));
 
-  app.delete("/api/admin/users/:id", requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.delete("/api/admin/users/:id", requireAdmin, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const targetId = req.params.id;
     if (targetId === req.authUser?.id) {
       return res.status(400).json({ error: "You cannot delete your own administrator account." });
     }
 
-    const idx = usersStore.findIndex((u) => u.id === targetId);
-    if (idx === -1) {
+    const users = await getUsers();
+    const target = users.find((u) => u.id === targetId);
+    if (!target) {
       return res.status(404).json({ error: "User not found." });
     }
 
-    const target = usersStore[idx];
     if (target.role === "admin") {
-      const otherAdmins = usersStore.filter((u) => u.role === "admin" && u.id !== target.id);
+      const otherAdmins = users.filter((u) => u.role === "admin" && u.id !== target.id);
       if (otherAdmins.length === 0) {
         return res.status(400).json({ error: "Cannot delete the last remaining administrator." });
       }
     }
 
-    usersStore.splice(idx, 1);
-    saveUsersToDisk(usersStore);
+    const emailRef = emailIndexCollection.doc(
+      crypto.createHash("sha256").update(target.emailLower).digest("hex")
+    );
+    const deletionBatch = firestore.batch();
+    deletionBatch.delete(usersCollection.doc(targetId));
+    deletionBatch.delete(emailRef);
+    await deletionBatch.commit();
     return res.json({ ok: true });
-  });
+  }));
 
-  // ==================== SHARED TEAM GLOSSARY SNAPSHOT ====================
-  app.get("/api/glossary", (_req, res) => {
+  // ==================== SHARED TEAM GLOSSARY ====================
+  app.get("/api/glossary", asyncRoute(async (_req, res) => {
+    const snapshot = await glossaryMetadataRef.get();
+    const metadata = snapshot.exists ? snapshot.data() as SharedGlossaryMetadata : null;
     res.json({
-      terms: glossaryStore.terms,
-      updatedAt: glossaryStore.updatedAt,
-      updatedBy: glossaryStore.updatedBy,
+      updatedAt: metadata?.updatedAt || null,
+      updatedBy: metadata?.updatedBy || null,
     });
-  });
+  }));
+
+  app.get("/api/terms", requireAuth, asyncRoute(async (_req, res) => {
+    res.json({ terms: await getTerms() });
+  }));
 
   app.put(
     "/api/glossary",
-    express.json({ limit: "25mb" }),
     requireAdmin,
-    (req: AuthenticatedRequest, res) => {
+    asyncRoute(async (req: AuthenticatedRequest, res) => {
       const { terms } = req.body || {};
-      if (!Array.isArray(terms)) {
-        return res.status(400).json({ error: "Expected an array of terms." });
+      if (!isValidTermArray(terms)) {
+        return res.status(400).json({ error: "Expected terms with unique Firestore-safe ids, termEng, and termSpa fields." });
       }
-      const validTerms = terms.filter(
-        (item) =>
-          item &&
-          typeof item === "object" &&
-          typeof item.id === "string" &&
-          typeof item.termEng === "string" &&
-          typeof item.termSpa === "string"
-      );
-
-      glossaryStore = {
-        terms: validTerms,
-        updatedAt: new Date().toISOString(),
-        updatedBy: req.authUser?.email || "admin",
-      };
-      saveGlossaryToDisk(glossaryStore);
+      const updatedAt = await saveTerms(terms, req.authUser?.email || "admin");
       return res.json({
         ok: true,
-        count: validTerms.length,
-        updatedAt: glossaryStore.updatedAt,
+        count: terms.length,
+        updatedAt,
       });
-    }
+    })
   );
+
+  app.put("/api/terms", requireAdmin, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    const { terms } = req.body || {};
+    if (!isValidTermArray(terms)) {
+      return res.status(400).json({ error: "Expected terms with unique Firestore-safe ids, termEng, and termSpa fields." });
+    }
+
+    const updatedAt = await saveTerms(terms, req.authUser?.email || "admin");
+    return res.json({ ok: true, count: terms.length, updatedAt });
+  }));
+
+  app.put("/api/terms/:id", requireAdmin, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    const term = req.body;
+    if (
+      !term ||
+      typeof term !== "object" ||
+      term.id !== req.params.id ||
+      typeof term.termEng !== "string" ||
+      typeof term.termSpa !== "string"
+    ) {
+      return res.status(400).json({ error: "Term id, termEng, and termSpa must be valid." });
+    }
+    await termsCollection.doc(req.params.id).set(term);
+    await glossaryMetadataRef.set({
+      updatedAt: new Date().toISOString(),
+      updatedBy: req.authUser?.email || "admin",
+    }, { merge: true });
+    return res.json({ ok: true });
+  }));
+
+  app.put("/api/users/:id/favorites", requireAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    if (req.params.id !== req.authUser?.id && req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "You may only update your own favorites." });
+    }
+    const termIds = req.body?.termIds;
+    if (!Array.isArray(termIds) || termIds.some((id: unknown) => typeof id !== "string")) {
+      return res.status(400).json({ error: "termIds must be an array of strings." });
+    }
+    await usersCollection.doc(req.params.id).collection("favorites").doc("default").set({
+      termIds,
+      updatedAt: new Date().toISOString(),
+    });
+    return res.json({ ok: true });
+  }));
+
+  app.get("/api/users/:id/favorites", requireAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    if (req.params.id !== req.authUser?.id && req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "You may only read your own favorites." });
+    }
+    const snapshot = await usersCollection
+      .doc(req.params.id)
+      .collection("favorites")
+      .doc("default")
+      .get();
+    const termIds = snapshot.exists && Array.isArray(snapshot.get("termIds"))
+      ? snapshot.get("termIds") as string[]
+      : [];
+    return res.json({ termIds });
+  }));
+
+  app.put("/api/data/:collection/:id", requireAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    const collectionName = req.params.collection;
+    if (!["support_tickets", "edit_queue", "resources"].includes(collectionName)) {
+      return res.status(404).json({ error: "Data collection not found." });
+    }
+    const record = req.body;
+    if (!record || typeof record !== "object" || record.id !== req.params.id) {
+      return res.status(400).json({ error: "Record id must match the request path." });
+    }
+    const admin = req.authUser?.role === "admin";
+    if (collectionName === "resources" && !admin) {
+      return res.status(403).json({ error: "Administrator privileges required." });
+    }
+    if (collectionName === "edit_queue" && record.status !== "pending" && !admin) {
+      return res.status(403).json({ error: "Only administrators may change suggestion status." });
+    }
+
+    const targetCollection = firestore.collection(collectionName);
+    const recordRef = targetCollection.doc(req.params.id);
+    const existing = await recordRef.get();
+    if (collectionName === "support_tickets") {
+      const ownerId = existing.exists ? existing.get("createdBy") : req.authUser?.id;
+      const ownerEmail = existing.exists ? existing.get("userEmail") : req.authUser?.email;
+      if (!admin && ownerId !== req.authUser?.id && ownerEmail !== req.authUser?.email) {
+        return res.status(403).json({ error: "You may only update your own support tickets." });
+      }
+      if (!existing.exists) {
+        record.userEmail = req.authUser?.email;
+        record.createdBy = req.authUser?.id;
+      } else if (!admin) {
+        if (typeof ownerEmail === "string") record.userEmail = ownerEmail;
+        else delete record.userEmail;
+        if (typeof ownerId === "string") record.createdBy = ownerId;
+        else delete record.createdBy;
+      }
+    }
+    if (collectionName === "edit_queue") {
+      const ownerId = existing.exists ? existing.get("submittedByUid") : req.authUser?.id;
+      if (!admin && existing.exists && ownerId !== req.authUser?.id) {
+        return res.status(403).json({ error: "You may only update your own suggestions." });
+      }
+      if (!admin) {
+        record.submittedByUid = req.authUser?.id;
+      }
+    }
+    await recordRef.set({ ...record, updatedAt: new Date().toISOString() }, { merge: true });
+    return res.json({ ok: true });
+  }));
+
+  app.delete("/api/data/:collection/:id", requireAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    if (req.params.collection !== "resources") {
+      return res.status(404).json({ error: "Data collection not found." });
+    }
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Administrator privileges required." });
+    }
+    await firestore.collection("resources").doc(req.params.id).delete();
+    return res.json({ ok: true });
+  }));
+
+  app.post("/api/admin/migrate", requireAdmin, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    const terms = Array.isArray(req.body) ? req.body : req.body?.terms;
+    if (!isValidTermArray(terms)) {
+      return res.status(400).json({ error: "Expected a JSON array of terms with unique original ids and valid term fields." });
+    }
+
+    const updatedAt = await saveTerms(terms, req.authUser?.email || "admin");
+    return res.json({ ok: true, count: terms.length, updatedAt });
+  }));
+
+  app.post("/api/admin/reindex", requireAdmin, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    const terms = await getTerms();
+    const indexCollection = firestore.collection("term_search_index");
+    const existingSnapshot = await indexCollection.get();
+    const currentIds = new Set(terms.map((term) => String(term.id)));
+    const obsoleteIds = existingSnapshot.docs
+      .map((indexDoc) => indexDoc.id)
+      .filter((id) => !currentIds.has(id));
+
+    for (let offset = 0; offset < terms.length; offset += 400) {
+      const batch = firestore.batch();
+      for (const term of terms.slice(offset, offset + 400)) {
+        const searchableText = [
+          term.termEng,
+          term.termSpa,
+          term.altEng,
+          term.altSpa,
+          ...(Array.isArray(term.tags) ? term.tags : []),
+        ]
+          .filter((value): value is string => typeof value === "string")
+          .join(" ")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase();
+        const tokens = Array.from(new Set(searchableText.match(/[\p{L}\p{N}]+/gu) || []));
+        batch.set(indexCollection.doc(String(term.id)), {
+          termId: term.id,
+          domain: term.domain || "General",
+          tokens,
+          searchableText,
+        });
+      }
+      await batch.commit();
+    }
+
+    for (let offset = 0; offset < obsoleteIds.length; offset += 400) {
+      const batch = firestore.batch();
+      for (const id of obsoleteIds.slice(offset, offset + 400)) {
+        batch.delete(indexCollection.doc(id));
+      }
+      await batch.commit();
+    }
+
+    const rebuiltAt = new Date().toISOString();
+    await firestore.collection("system").doc("searchIndex").set({
+      termCount: terms.length,
+      rebuiltAt,
+      rebuiltBy: req.authUser?.email || "admin",
+    });
+    return res.json({ ok: true, count: terms.length, rebuiltAt });
+  }));
 
   // AI Term translation & Interpreter breakdown
   app.post("/api/gemini/translate", async (req, res) => {
@@ -1051,6 +1341,12 @@ Return JSON with:
 
     // Return fallback status so client browser speech synthesis takes over flawlessly
     return res.json({ fallback: true, source: "browser-tts" });
+  });
+
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error("API request failed:", error);
+    if (res.headersSent) return;
+    return res.status(500).json({ error: "The server could not complete the request." });
   });
 
   // Vite middleware for development vs Production static serving
