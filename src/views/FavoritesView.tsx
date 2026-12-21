@@ -6,6 +6,7 @@ import { t } from "../data/translations";
 interface FavoritesViewProps {
   favoriteTerms: Term[];
   onToggleFavorite: (termId: string) => void;
+  onClearFavorites: () => void;
   onSelectTerm?: (term: Term) => void;
   onOpenAiAssistant: () => void;
   userRole: UserRole;
@@ -21,6 +22,7 @@ interface FavoritesViewProps {
 export const FavoritesView: React.FC<FavoritesViewProps> = ({
   favoriteTerms,
   onToggleFavorite,
+  onClearFavorites,
   onSelectTerm,
   onOpenAiAssistant,
   userRole,
@@ -88,6 +90,15 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
 
         {favoriteTerms.length > 0 && (
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={onClearFavorites}
+              className="px-4 py-2.5 bg-surface-container hover:bg-surface-container-high text-on-surface border border-outline-variant/30 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer"
+              title={language === "es" ? "Limpiar mis favoritos de esta sesión" : "Clear my favorites in this session"}
+            >
+              <span className="material-symbols-outlined text-[18px]">remove_circle</span>
+              {language === "es" ? "Limpiar mis favoritos" : "Clear my favorites"}
+            </button>
+
             {onNavigateToStudy && (
               <button
                 onClick={() => onNavigateToStudy("favorites")}

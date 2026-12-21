@@ -944,93 +944,6 @@ export function App() {
     setAllTerms((prev) => prev.filter((term) => term.id !== termId));
   };
 
-  const handleDeleteAllImportedTerms = () => {
-    setAllTerms((prev) => {
-      const updated = prev.filter(
-        (t) =>
-          !t.tags?.includes("CSV IMPORT") &&
-          !t.id.startsWith("csv-") &&
-          t.glossaryId !== "imported-csv"
-      );
-      localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
-      return updated;
-    });
-
-    const newNotif: NotificationItem = {
-      id: "notif-purge-" + Date.now(),
-      title: language === "es" ? "Términos CSV Eliminados" : "CSV Terms Purged",
-      message:
-        language === "es"
-          ? "Todos los términos cargados mediante CSV han sido eliminados de la base de datos."
-          : "All terms uploaded via CSV have been removed from the database.",
-      time: "Just now",
-      read: false,
-      type: "resource",
-    };
-    setNotifications((prev) => [newNotif, ...prev]);
-  };
-
-  const handleResetToCleanBaseTerms = () => {
-    const userId = currentUser?.id || "u-user";
-    localStorage.removeItem(`maestro_favs_${userId}`);
-    DatabaseService.saveUserFavorites(userId, []);
-
-    const initial = [
-      ...INITIAL_LEGAL_TERMS,
-      ...INITIAL_MEDICAL_TERMS,
-      ...INITIAL_FINANCIAL_TERMS,
-      ...INITIAL_INSURANCE_TERMS,
-      ...INITIAL_EMERGENCY_TERMS,
-      ...INITIAL_LAW_ENFORCEMENT_TERMS,
-      ...INITIAL_AVIATION_TERMS,
-      ...INITIAL_SOCIAL_TERMS,
-      ...INITIAL_GENERAL_TERMS,
-    ].map((t) =>
-      sanitizeTerm({
-        ...t,
-        isFavorite: false,
-        isQuickPinned: false,
-      })
-    );
-    const deduped = deduplicateAndMergeTerms(initial, {
-      mergeCrossDomain: true,
-      mergeNearVariants: true,
-    });
-    setAllTerms(deduped.terms);
-    localStorage.setItem("maestro_all_terms", JSON.stringify(deduped.terms));
-
-    const newNotif: NotificationItem = {
-      id: "notif-reset-" + Date.now(),
-      title: language === "es" ? "Glosarios Oficiales Restaurados" : "Default Glossaries Restored",
-      message:
-        language === "es"
-          ? "La base de datos se ha restablecido a su estado limpio inicial con acentos verificados y 0 favoritos."
-          : "The database has been reset to its clean initial state with verified accents and 0 favorites.",
-      time: "Just now",
-      read: false,
-      type: "approval",
-    };
-    setNotifications((prev) => [newNotif, ...prev]);
-  };
-
-  const handleClearAllTerms = () => {
-    setAllTerms([]);
-    localStorage.setItem("maestro_all_terms", JSON.stringify([]));
-
-    const newNotif: NotificationItem = {
-      id: "notif-clear-" + Date.now(),
-      title: language === "es" ? "Base de Datos Vaciada" : "Database Cleared",
-      message:
-        language === "es"
-          ? "Se han eliminado todos los términos. La base de datos contiene 0 registros."
-          : "All terms have been cleared. Database is now at 0 records.",
-      time: "Just now",
-      read: false,
-      type: "system",
-    };
-    setNotifications((prev) => [newNotif, ...prev]);
-  };
-
   const handleRepairAllAccents = () => {
     setAllTerms((prev) => {
       const repaired = prev.map((t) => sanitizeTerm(t));
@@ -1082,10 +995,9 @@ export function App() {
     }
   };
 
-  const handleClearAllFavorites = () => {
+  const handleClearMyFavorites = () => {
     const userId = currentUser?.id || "u-user";
     localStorage.removeItem(`maestro_favs_${userId}`);
-    DatabaseService.saveUserFavorites(userId, []);
     setAllTerms((prev) => {
       const updated = prev.map((t) => ({ ...t, isFavorite: false }));
       localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
@@ -1476,13 +1388,9 @@ export function App() {
           <AdminConsoleView
             allTerms={allTerms}
             onDeleteTerm={handleDeleteTerm}
-            onDeleteAllImportedTerms={handleDeleteAllImportedTerms}
-            onResetAllTerms={handleResetToCleanBaseTerms}
-            onClearAllTerms={handleClearAllTerms}
             onRepairAllAccents={handleRepairAllAccents}
             onUpdateTermDomain={handleUpdateTermDomain}
             onUpdateTermPos={handleUpdateTermPos}
-            onClearAllFavorites={handleClearAllFavorites}
             onPublishSharedGlossary={handlePublishSharedGlossary}
             onEditTerm={(term) => {
               setEditingTerm(term);
@@ -1539,6 +1447,7 @@ export function App() {
           <FavoritesView
             favoriteTerms={favoriteTerms}
             onToggleFavorite={handleToggleFavorite}
+            onClearFavorites={handleClearMyFavorites}
             onSelectTerm={handleSelectTerm}
             onOpenAiAssistant={() => setIsAiAssistantOpen(true)}
             userRole={userRole}

@@ -51,13 +51,9 @@ export const POS_OPTIONS_ASC: { value: string; label: string; name: string }[] =
 interface AdminConsoleViewProps {
   allTerms?: Term[];
   onDeleteTerm?: (termId: string) => Promise<void>;
-  onDeleteAllImportedTerms?: () => void;
-  onResetAllTerms?: () => void;
-  onClearAllTerms?: () => void;
   onRepairAllAccents?: () => void;
   onUpdateTermDomain?: (termId: string, newDomain: Term["domain"]) => void;
   onUpdateTermPos?: (termId: string, newPos: string) => void;
-  onClearAllFavorites?: () => void;
   onPublishSharedGlossary?: () => Promise<{ ok: boolean; count: number; updatedAt: string }>;
   onEditTerm?: (term: Term) => void;
   zeroResultGaps: ZeroResultGap[];
@@ -82,13 +78,9 @@ interface AdminConsoleViewProps {
 export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   allTerms = [],
   onDeleteTerm,
-  onDeleteAllImportedTerms,
-  onResetAllTerms,
-  onClearAllTerms,
   onRepairAllAccents,
   onUpdateTermDomain,
   onUpdateTermPos,
-  onClearAllFavorites,
   onPublishSharedGlossary,
   onEditTerm,
   zeroResultGaps,
@@ -112,9 +104,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   const [activeTab, setActiveTab] = useState<
     "overview" | "terms" | "users" | "resources" | "support" | "gaps" | "csv" | "broadcast"
   >("overview");
-
   const [queueItems, setQueueItems] = useState<EditQueueItem[]>(editQueueItems);
-  const [indexOptimizing, setIndexOptimizing] = useState(false);
 
   // Database Management & Term state
   const [targetDomainMode, setTargetDomainMode] = useState<
@@ -125,9 +115,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     "All" | "Legal" | "Medical" | "Financial" | "Social" | "Technical" | "General" | "Insurance" | "Emergency" | "Law Enforcement" | "Aviation"
   >("All");
   const [termSourceFilter, setTermSourceFilter] = useState<"All" | "csv" | "core">("All");
-  const [confirmAction, setConfirmAction] = useState<
-    "purgeCsv" | "resetClean" | "clearAll" | "clearFavs" | null
-  >(null);
   const [pendingDeleteTerm, setPendingDeleteTerm] = useState<Term | null>(null);
   const [isDeletingTerm, setIsDeletingTerm] = useState(false);
   const [pendingDeleteResource, setPendingDeleteResource] = useState<InterpreterResource | null>(null);
@@ -401,45 +388,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     }, 4000);
   };
 
-  const handleExecutePurgeCsv = () => {
-    if (onDeleteAllImportedTerms) {
-      onDeleteAllImportedTerms();
-      showNotification(
-        language === "es"
-          ? "Se han eliminado todos los términos cargados mediante archivos CSV defectuosos."
-          : "All terms uploaded via CSV imports have been purged from the database.",
-        "success"
-      );
-    }
-    setConfirmAction(null);
-  };
-
-  const handleExecuteResetClean = () => {
-    if (onResetAllTerms) {
-      onResetAllTerms();
-      showNotification(
-        language === "es"
-          ? "Base de datos restaurada a sus glosarios oficiales iniciales con acentos limpios y 0 favoritos."
-          : "Database restored to clean default master glossaries with verified accents and 0 favorites.",
-        "success"
-      );
-    }
-    setConfirmAction(null);
-  };
-
-  const handleExecuteClearAll = () => {
-    if (onClearAllTerms) {
-      onClearAllTerms();
-      showNotification(
-        language === "es"
-          ? "Base de datos vaciada por completo (0 términos). Lista para importar un archivo nuevo."
-          : "Entire database cleared (0 terms). Ready for fresh imports.",
-        "warning"
-      );
-    }
-    setConfirmAction(null);
-  };
-
   const handleExecuteRepairAccents = () => {
     if (onRepairAllAccents) {
       onRepairAllAccents();
@@ -450,19 +398,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
         "success"
       );
     }
-  };
-
-  const handleExecuteClearFavs = () => {
-    if (onClearAllFavorites) {
-      onClearAllFavorites();
-      showNotification(
-        language === "es"
-          ? "Todos los favoritos han sido desmarcados (0 guardados)."
-          : "All favorites have been cleared (0 saved terms).",
-        "info"
-      );
-    }
-    setConfirmAction(null);
   };
 
   const handleDownloadJsonBackup = () => {
@@ -581,11 +516,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     setQueueItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status: action } : item))
     );
-  };
-
-  const handleOptimizeIndex = () => {
-    setIndexOptimizing(true);
-    setTimeout(() => setIndexOptimizing(false), 1500);
   };
 
   const handleSendTicketReply = (ticketId: string) => {
@@ -780,8 +710,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
       t.glossaryId === "imported-csv" ||
       t.id.startsWith("csv-")
   ).length;
-  const favoriteTermsCount = allTerms.filter((t) => t.isFavorite).length;
-
   const legalCount = allTerms.filter((t) => t.domain === "Legal").length;
   const medCount = allTerms.filter((t) => t.domain === "Medical").length;
   const finCount = allTerms.filter((t) => t.domain === "Financial").length;
@@ -888,29 +816,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
           </div>
         </div>
 
-        {/* Quick Top Actions */}
-        <div className="flex items-center gap-2 self-start md:self-center shrink-0">
-          <button
-            onClick={handleOptimizeIndex}
-            disabled={indexOptimizing}
-            className="px-4 py-2.5 bg-surface-container hover:bg-surface-container-high text-on-surface rounded-2xl text-xs font-bold flex items-center gap-2 border border-outline-variant/30 transition-all cursor-pointer"
-          >
-            <span
-              className={`material-symbols-outlined text-[18px] text-amber-700 ${
-                indexOptimizing ? "animate-spin" : ""
-              }`}
-            >
-              refresh
-            </span>
-            {indexOptimizing
-              ? language === "es"
-                ? "Optimizando..."
-                : "Optimizing..."
-              : language === "es"
-              ? "Reindexar Glosarios"
-              : "Re-index Database"}
-          </button>
-        </div>
       </div>
 
       {/* KPI / Metric Cards */}
@@ -1120,13 +1025,13 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
               <div>
                 <h2 className="text-lg font-bold text-on-surface">
                   {language === "es"
-                    ? "Gestión y Depuración Integral de Glosarios"
+                    ? "Gestión Integral de Glosarios"
                     : "Database Governance & Term Maintenance Desk"}
                 </h2>
                 <p className="text-xs text-on-surface-variant mt-0.5">
                   {language === "es"
-                    ? "Controles directos para purgar cargas defectuosas de CSV, restaurar la base oficial limpia, corregir acentos rotos y reasignar dominios."
-                    : "Direct controls to purge faulty CSV imports, restore pristine master glossaries, repair broken vowel spaces, and reassign term domains."}
+                    ? "Administra términos, importa archivos CSV, corrige acentos y reasigna dominios."
+                    : "Manage terms, import CSV files, repair accents, and reassign domains."}
                 </p>
               </div>
             </div>
@@ -1170,26 +1075,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
               </button>
 
               <button
-                onClick={() => setConfirmAction("purgeCsv")}
-                disabled={csvTermsCount === 0}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer ${
-                  csvTermsCount > 0
-                    ? "bg-error/10 hover:bg-error hover:text-white text-error border border-error/30"
-                    : "bg-surface-container text-on-surface-variant/50 border border-outline-variant/20 cursor-not-allowed"
-                }`}
-                title={
-                  language === "es"
-                    ? "Eliminar todos los términos importados desde archivos CSV"
-                    : "Delete all terms imported from CSV uploads"
-                }
-              >
-                <span className="material-symbols-outlined text-[16px]">delete_sweep</span>
-                {language === "es"
-                  ? `Eliminar Términos CSV (${csvTermsCount})`
-                  : `Purge CSV Terms (${csvTermsCount})`}
-              </button>
-
-              <button
                 onClick={handleExecuteRepairAccents}
                 className="px-3.5 py-2 bg-emerald-600/10 hover:bg-emerald-600 hover:text-white text-emerald-800 border border-emerald-600/30 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                 title={
@@ -1202,38 +1087,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 {language === "es" ? "Reparar Acentos" : "Auto-Repair Accents"}
               </button>
 
-              <button
-                onClick={() => setConfirmAction("resetClean")}
-                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                title={
-                  language === "es"
-                    ? "Restaurar glosarios limpios iniciales y reiniciar favoritos"
-                    : "Reset database to clean default master terms and 0 favorites"
-                }
-              >
-                <span className="material-symbols-outlined text-[16px]">restart_alt</span>
-                {language === "es" ? "Restaurar Glosario Limpio" : "Reset Clean Defaults"}
-              </button>
-
-              <button
-                onClick={() => setConfirmAction("clearFavs")}
-                className="px-3 py-2 bg-surface-container hover:bg-surface-container-high text-on-surface border border-outline-variant/30 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                title={language === "es" ? "Desmarcar todos los favoritos" : "Reset favorites count to 0"}
-              >
-                <span className="material-symbols-outlined text-[16px] text-amber-600">star_outline</span>
-                {language === "es"
-                  ? `Limpiar Favoritos (${favoriteTermsCount})`
-                  : `Clear Favorites (${favoriteTermsCount})`}
-              </button>
-
-              <button
-                onClick={() => setConfirmAction("clearAll")}
-                className="px-3 py-2 bg-error/10 hover:bg-error hover:text-white text-error border border-error/20 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                title={language === "es" ? "Vaciar todos los términos de la base de datos" : "Wipe entire database to 0 terms"}
-              >
-                <span className="material-symbols-outlined text-[16px]">delete_forever</span>
-                {language === "es" ? "Vaciar Todo" : "Clear All"}
-              </button>
             </div>
           </div>
 
@@ -1995,17 +1848,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
               </div>
             </div>
 
-            {csvTermsCount > 0 && (
-              <button
-                onClick={() => setConfirmAction("purgeCsv")}
-                className="px-3.5 py-2 bg-error/10 hover:bg-error hover:text-white text-error border border-error/30 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-              >
-                <span className="material-symbols-outlined text-[16px]">delete_sweep</span>
-                {language === "es"
-                  ? `Eliminar CSV Cargados (${csvTermsCount})`
-                  : `Purge Uploaded CSV (${csvTermsCount})`}
-              </button>
-            )}
           </div>
 
           {/* Domain Mode Selection and File Upload Controls */}
@@ -2935,97 +2777,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== MODAL: CONFIRM DESTRUCTIVE DATABASE ACTIONS ==================== */}
-      {confirmAction !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-surface-container-lowest border border-outline-variant/30 rounded-3xl p-6 max-w-md w-full shadow-2xl flex flex-col gap-4">
-            <div className="flex items-start gap-3">
-              <div
-                className={`p-3 rounded-2xl ${
-                  confirmAction === "clearAll" || confirmAction === "purgeCsv"
-                    ? "bg-error/10 text-error border border-error/20"
-                    : "bg-amber-500/10 text-amber-800 border border-amber-500/20"
-                }`}
-              >
-                <span className="material-symbols-outlined text-[28px]">
-                  {confirmAction === "clearAll"
-                    ? "delete_forever"
-                    : confirmAction === "purgeCsv"
-                    ? "delete_sweep"
-                    : confirmAction === "clearFavs"
-                    ? "star_outline"
-                    : "restart_alt"}
-                </span>
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-on-surface">
-                  {confirmAction === "purgeCsv"
-                    ? language === "es"
-                      ? "¿Eliminar términos importados por CSV?"
-                      : "Purge all CSV imported terms?"
-                    : confirmAction === "resetClean"
-                    ? language === "es"
-                      ? "¿Restaurar Glosario Maestro Limpio?"
-                      : "Reset to clean master dictionary?"
-                    : confirmAction === "clearFavs"
-                    ? language === "es"
-                      ? "¿Limpiar lista de favoritos?"
-                      : "Reset all favorites to 0?"
-                    : language === "es"
-                    ? "¿Vaciar toda la base de datos?"
-                    : "Wipe all terms from database?"}
-                </h3>
-                <p className="text-xs text-on-surface-variant mt-1 leading-relaxed">
-                  {confirmAction === "purgeCsv"
-                    ? language === "es"
-                      ? `Se eliminarán permanentemente los ${csvTermsCount} términos importados por CSV. Tus términos base oficiales no serán afectados.`
-                      : `This will permanently remove ${csvTermsCount} CSV-imported terms. Official core terms will remain untouched.`
-                    : confirmAction === "resetClean"
-                    ? language === "es"
-                      ? "Se eliminarán los términos CSV defectuosos, se restaurará el glosario oficial con ortografía corregida y se reiniciará el conteo de favoritos a 0."
-                      : "This will remove faulty CSV entries, restore the pristine master repository with fixed vowel accents, and reset favorites to 0."
-                    : confirmAction === "clearFavs"
-                    ? language === "es"
-                      ? `Se desmarcarán los ${favoriteTermsCount} términos que están actualmente en favoritos.`
-                      : `This will remove ${favoriteTermsCount} terms currently marked as favorite.`
-                    : language === "es"
-                    ? `Se borrarán todos los ${allTerms.length} términos de la base de datos local.`
-                    : `This will delete all ${allTerms.length} terms in the local store.`}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-outline-variant/20">
-              <button
-                type="button"
-                onClick={() => setConfirmAction(null)}
-                className="px-4 py-2 text-xs font-bold text-on-surface-variant hover:bg-surface-container rounded-xl cursor-pointer"
-              >
-                {language === "es" ? "Cancelar" : "Cancel"}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirmAction === "purgeCsv") handleExecutePurgeCsv();
-                  else if (confirmAction === "resetClean") handleExecuteResetClean();
-                  else if (confirmAction === "clearFavs") handleExecuteClearFavs();
-                  else if (confirmAction === "clearAll") handleExecuteClearAll();
-                }}
-                className={`px-5 py-2 rounded-xl text-xs font-bold shadow-xs cursor-pointer text-white flex items-center gap-1.5 ${
-                  confirmAction === "clearAll" || confirmAction === "purgeCsv"
-                    ? "bg-error hover:bg-error/90"
-                    : "bg-amber-600 hover:bg-amber-700"
-                }`}
-              >
-                <span className="material-symbols-outlined text-[16px]">check</span>
-                {language === "es" ? "Confirmar Acción" : "Confirm Action"}
-              </button>
-            </div>
           </div>
         </div>
       )}
