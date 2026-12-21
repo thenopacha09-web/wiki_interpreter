@@ -1054,6 +1054,16 @@ async function startServer() {
     return res.json({ ok: true });
   }));
 
+  app.delete("/api/terms/:id", requireAdmin, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    await termsCollection.doc(req.params.id).delete();
+    await glossaryMetadataRef.set({
+      updatedAt: new Date().toISOString(),
+      updatedBy: req.authUser?.email || "admin",
+      termCount: (await termsCollection.count().get()).data().count,
+    }, { merge: true });
+    return res.json({ ok: true });
+  }));
+
   app.put("/api/users/:id/favorites", requireAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     if (req.params.id !== req.authUser?.id && req.authUser?.role !== "admin") {
       return res.status(403).json({ error: "You may only update your own favorites." });

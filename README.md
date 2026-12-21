@@ -32,10 +32,8 @@ through the Express API. The server stores user records in `users`, one glossary
 term per document in `terms`, and glossary metadata in `system/glossary`.
 `system/bootstrap` serializes first-administrator registration, while
 `user_emails` maintains a transactional unique-email index. Favorites live at
-`users/{userId}/favorites/default` and are loaded from the server for each user.
-The admin console can migrate a JSON backup (an array or an object with a
-`terms` array); migration adds or updates terms while preserving each term's id
-and fields. It leaves terms absent from the backup untouched. Reindexing rebuilds
-the derived `term_search_index` without changing terms. Keep the existing Render
-build and start commands unchanged; the project currently bundles its server as
-CommonJS.
+`users/{userId}/favorites/default`. The app reads and writes shared glossary terms
+through authenticated Express API endpoints backed by the Firebase Admin SDK;
+administrator authorization is required for term changes. Keep the existing
+Render build and start commands unchanged; the project currently bundles its
+server as CommonJS.
