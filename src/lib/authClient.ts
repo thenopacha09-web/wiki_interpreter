@@ -168,8 +168,36 @@ export async function fetchSharedGlossary(): Promise<{
 export async function publishSharedGlossary(
   terms: Term[]
 ): Promise<{ ok: boolean; count: number; updatedAt: string }> {
+  const sharedTerms = terms.map(({ isFavorite: _favorite, isQuickPinned: _pinned, ...term }) => term);
   return apiFetch("/api/glossary", {
     method: "PUT",
-    body: JSON.stringify({ terms }),
+    body: JSON.stringify({ terms: sharedTerms }),
   });
+}
+
+export async function fetchGlossaryTerms(): Promise<Term[]> {
+  const response = await apiFetch<{ terms: Term[] }>("/api/terms", { method: "GET" });
+  return response.terms;
+}
+
+export async function saveGlossaryTerm(term: Term): Promise<{ ok: boolean }> {
+  const { isFavorite: _favorite, isQuickPinned: _pinned, ...sharedTerm } = term;
+  return apiFetch(`/api/terms/${encodeURIComponent(term.id)}`, {
+    method: "PUT",
+    body: JSON.stringify(sharedTerm),
+  });
+}
+
+export async function saveGlossaryTerms(
+  terms: Term[]
+): Promise<{ ok: boolean; count: number; updatedAt: string }> {
+  const sharedTerms = terms.map(({ isFavorite: _favorite, isQuickPinned: _pinned, ...term }) => term);
+  return apiFetch("/api/terms", {
+    method: "PUT",
+    body: JSON.stringify({ terms: sharedTerms }),
+  });
+}
+
+export async function deleteGlossaryTerm(id: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/terms/${encodeURIComponent(id)}`, { method: "DELETE" });
 }

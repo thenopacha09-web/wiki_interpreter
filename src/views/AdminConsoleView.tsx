@@ -50,7 +50,7 @@ export const POS_OPTIONS_ASC: { value: string; label: string; name: string }[] =
 
 interface AdminConsoleViewProps {
   allTerms?: Term[];
-  onDeleteTerm?: (termId: string) => void;
+  onDeleteTerm?: (termId: string) => Promise<void>;
   onDeleteAllImportedTerms?: () => void;
   onResetAllTerms?: () => void;
   onClearAllTerms?: () => void;
@@ -68,7 +68,7 @@ interface AdminConsoleViewProps {
   language: AppLanguage;
   onOpenLoginModal: () => void;
   onAddNewsArticle?: (article: NewsArticle) => void;
-  onBulkImportTerms?: (terms: Term[]) => void;
+  onBulkImportTerms?: (terms: Term[]) => Promise<void>;
   supportTickets?: SupportTicket[];
   onReplyTicket?: (ticketId: string, replyMessage: string, authorName: string) => void;
   onUpdateTicketStatus?: (ticketId: string, newStatus: SupportTicket["status"]) => void;
@@ -129,6 +129,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     "purgeCsv" | "resetClean" | "clearAll" | "clearFavs" | null
   >(null);
   const [pendingDeleteTerm, setPendingDeleteTerm] = useState<Term | null>(null);
+  const [isDeletingTerm, setIsDeletingTerm] = useState(false);
   const [pendingDeleteResource, setPendingDeleteResource] = useState<InterpreterResource | null>(null);
   const [pendingDeleteUser, setPendingDeleteUser] = useState<AdminUserSummary | null>(null);
   const [actionNotification, setActionNotification] = useState<{
@@ -182,6 +183,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   const [csvRawText, setCsvRawText] = useState("");
   const [parsedCsvTerms, setParsedCsvTerms] = useState<Term[]>([]);
   const [csvUploadSuccess, setCsvUploadSuccess] = useState<number | null>(null);
+  const [isUploadingCsv, setIsUploadingCsv] = useState(false);
 
   // CSV Preview & Interactive Correction state
   const [previewFilterDomain, setPreviewFilterDomain] = useState<string>("all");
@@ -549,6 +551,32 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     }
   };
 
+  const handleConfirmDeleteTerm = async () => {
+    if (!pendingDeleteTerm || !onDeleteTerm || isDeletingTerm) return;
+    setIsDeletingTerm(true);
+    try {
+      await onDeleteTerm(pendingDeleteTerm.id);
+      showNotification(
+        language === "es"
+          ? `Término "${pendingDeleteTerm.termEng}" eliminado.`
+          : `Term "${pendingDeleteTerm.termEng}" deleted.`,
+        "info"
+      );
+      setPendingDeleteTerm(null);
+    } catch (error) {
+      showNotification(
+        error instanceof Error
+          ? error.message
+          : language === "es"
+            ? "No se pudo eliminar el término."
+            : "Could not delete the term.",
+        "warning"
+      );
+    } finally {
+      setIsDeletingTerm(false);
+    }
+  };
+
   const handleQueueAction = (id: string, action: "approved" | "rejected") => {
     setQueueItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status: action } : item))
@@ -592,14 +620,34 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     setParsedCsvTerms(parsed);
   };
 
-  const handleExecuteBulkImport = () => {
-    if (parsedCsvTerms.length === 0) return;
-    if (onBulkImportTerms) {
-      onBulkImportTerms(parsedCsvTerms);
+  const handleExecuteBulkImport = async () => {
+    if (parsedCsvTerms.length === 0 || isUploadingCsv) return;
+    if (!onBulkImportTerms) {
+      showNotification(
+        language === "es" ? "La importación no está disponible." : "Import is unavailable.",
+        "warning"
+      );
+      return;
     }
-    setCsvUploadSuccess(parsedCsvTerms.length);
-    setParsedCsvTerms([]);
-    setCsvRawText("");
+
+    setIsUploadingCsv(true);
+    try {
+      await onBulkImportTerms(parsedCsvTerms);
+      setCsvUploadSuccess(parsedCsvTerms.length);
+      setParsedCsvTerms([]);
+      setCsvRawText("");
+    } catch (error) {
+      showNotification(
+        error instanceof Error
+          ? error.message
+          : language === "es"
+            ? "No se pudieron guardar los términos en el servidor."
+            : "Could not save terms to the server.",
+        "warning"
+      );
+    } finally {
+      setIsUploadingCsv(false);
+    }
   };
 
   const handlePublishNews = (e: React.FormEvent) => {
@@ -2114,12 +2162,17 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                     </button>
                     <button
                       onClick={handleExecuteBulkImport}
-                      className="px-5 py-2 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer flex items-center gap-2 transition-all hover:scale-[1.02]"
+                      disabled={isUploadingCsv}
+                      className="px-5 py-2 bg-purple-700 hover:bg-purple-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer flex items-center gap-2 transition-all hover:scale-[1.02]"
                     >
                       <span className="material-symbols-outlined text-[18px]">save</span>
                       {language === "es"
-                        ? `Confirmar e Importar (${parsedCsvTerms.length})`
-                        : `Execute Import (${parsedCsvTerms.length} Terms)`}
+                        ? isUploadingCsv
+                          ? "Guardando..."
+                          : `Confirmar e Importar (${parsedCsvTerms.length})`
+                        : isUploadingCsv
+                          ? "Saving..."
+                          : `Execute Import (${parsedCsvTerms.length} Terms)`}
                     </button>
                   </div>
                 </div>
@@ -3014,6 +3067,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-outline-variant/20">
               <button
                 type="button"
+                disabled={isDeletingTerm}
                 onClick={() => {
                   setPendingDeleteTerm(null);
                   setPendingDeleteResource(null);
@@ -3025,16 +3079,10 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isDeletingTerm}
                 onClick={() => {
                   if (pendingDeleteTerm && onDeleteTerm) {
-                    onDeleteTerm(pendingDeleteTerm.id);
-                    showNotification(
-                      language === "es"
-                        ? `Término "${pendingDeleteTerm.termEng}" eliminado.`
-                        : `Term "${pendingDeleteTerm.termEng}" deleted.`,
-                      "info"
-                    );
-                    setPendingDeleteTerm(null);
+                    void handleConfirmDeleteTerm();
                   } else if (pendingDeleteResource && onDeleteResource) {
                     onDeleteResource(pendingDeleteResource.id);
                     showNotification(

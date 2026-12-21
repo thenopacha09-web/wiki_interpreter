@@ -39,7 +39,6 @@ import { sanitizeTerm } from "./lib/sanitizer";
 import { deduplicateAndMergeTerms } from "./lib/deduplicator";
 import {
   fetchCurrentSession,
-  fetchSharedGlossary,
   logoutSession,
   publishSharedGlossary,
 } from "./lib/authClient";
@@ -338,54 +337,78 @@ export function App() {
     };
   }, []);
 
-  // Load admin-published shared glossary snapshot for team members when authenticated
+  const reportTermPersistenceError = (message: string, error: unknown) => {
+    const detail = error instanceof Error ? ` ${error.message}` : "";
+    console.error(message, error);
+    setNotifications((prev) => [
+      {
+        id: `term-sync-${Date.now()}`,
+        title: language === "es" ? "Error de sincronización" : "Synchronization error",
+        message: `${message}${detail}`,
+        time: "Just now",
+        read: false,
+        type: "system",
+      },
+      ...prev,
+    ]);
+  };
+
+  // Load the shared glossary through the authenticated server API.
   useEffect(() => {
     if (!isAuthenticated) return;
-    fetchSharedGlossary().then((snapshot) => {
-      if (!snapshot.terms || snapshot.terms.length === 0) return;
-      setAllTerms((prev) => {
-        const hasLocalCsvOrCustom = prev.some(
-          (t) =>
-            t.id.startsWith("csv-") ||
-            t.id.startsWith("custom-") ||
-            t.id.startsWith("quick-") ||
-            t.glossaryId === "imported-csv" ||
-            t.tags?.includes("CSV IMPORT")
+    let active = true;
+    DatabaseService.loadAllTerms()
+      .then((serverTerms) => {
+        if (!active || serverTerms.length === 0) return;
+        setAllTerms((prev) => {
+          const persistedTermsById = new Map(
+            serverTerms.map((term) => [term.id, sanitizeTerm(term)])
+          );
+          const sourceTerms = [
+            ...persistedTermsById.values(),
+            ...prev
+              .filter((term) => !persistedTermsById.has(term.id))
+              .map((term) => sanitizeTerm(term)),
+          ];
+
+          const userId = currentUser?.id || "u-user";
+          let favSet = new Set<string>();
+          try {
+            const stored = localStorage.getItem(`maestro_favs_${userId}`);
+            if (stored) favSet = new Set(JSON.parse(stored));
+          } catch {
+            // Ignore invalid local favorites and continue loading shared terms.
+          }
+          let pinSet = new Set<string>();
+          try {
+            const storedPins = localStorage.getItem("maestro_user_quick_pins");
+            if (storedPins) pinSet = new Set(JSON.parse(storedPins));
+          } catch {
+            // Ignore invalid local pins and continue loading shared terms.
+          }
+
+          const synced = sourceTerms.map((term) => ({
+            ...term,
+            isFavorite: favSet.has(term.id),
+            isQuickPinned: pinSet.has(term.id),
+          }));
+          localStorage.setItem("maestro_all_terms", JSON.stringify(synced));
+          return synced;
+        });
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        reportTermPersistenceError(
+          language === "es"
+            ? "No se pudo cargar el glosario persistido en el servidor."
+            : "Could not load the persisted server glossary.",
+          error
         );
-
-        // If the browser only has baseline seed terms (e.g. a colleague's first login), adopt the published glossary directly
-        const sourceTerms = hasLocalCsvOrCustom
-          ? deduplicateAndMergeTerms([...prev, ...snapshot.terms!], {
-              mergeCrossDomain: true,
-              mergeNearVariants: false,
-            }).terms
-          : snapshot.terms!.map((t) => sanitizeTerm(t));
-
-        const userId = currentUser?.id || "u-user";
-        let favSet = new Set<string>();
-        try {
-          const stored = localStorage.getItem(`maestro_favs_${userId}`);
-          if (stored) favSet = new Set(JSON.parse(stored));
-        } catch {
-          // ignore
-        }
-        let pinSet = new Set<string>();
-        try {
-          const storedPins = localStorage.getItem("maestro_user_quick_pins");
-          if (storedPins) pinSet = new Set(JSON.parse(storedPins));
-        } catch {
-          // ignore
-        }
-
-        const synced = sourceTerms.map((t) => ({
-          ...t,
-          isFavorite: favSet.has(t.id),
-          isQuickPinned: pinSet.has(t.id),
-        }));
-        localStorage.setItem("maestro_all_terms", JSON.stringify(synced));
-        return synced;
       });
-    });
+
+    return () => {
+      active = false;
+    };
   }, [isAuthenticated, currentUser?.id]);
 
   // Sync per-user study & notification state when currentUser changes
@@ -437,24 +460,6 @@ export function App() {
   useEffect(() => {
     localStorage.setItem("maestro_interpreter_resources", JSON.stringify(resources));
   }, [resources]);
-
-  // Initial Cloud Firestore synchronization on mount if cloud active
-  useEffect(() => {
-    if (DatabaseService.isCloudActive()) {
-      DatabaseService.loadAllTerms().then((cloudTerms) => {
-        if (cloudTerms && cloudTerms.length > 0) {
-          setAllTerms((prev) => {
-            const merged = deduplicateAndMergeTerms([...prev, ...cloudTerms], {
-              mergeCrossDomain: true,
-              mergeNearVariants: true,
-            }).terms;
-            localStorage.setItem("maestro_all_terms", JSON.stringify(merged));
-            return merged;
-          });
-        }
-      });
-    }
-  }, []);
 
   // Sync per-user favorites whenever the logged-in user changes (new accounts start with 0 favorites)
   useEffect(() => {
@@ -600,10 +605,6 @@ export function App() {
       const pinnedIds = updated.filter((t) => t.isQuickPinned).map((t) => t.id);
       localStorage.setItem("maestro_user_quick_pins", JSON.stringify(pinnedIds));
       localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
-      const targetTerm = updated.find((t) => t.id === termId);
-      if (targetTerm) {
-        DatabaseService.saveTerm(targetTerm);
-      }
       return updated;
     });
   };
@@ -625,7 +626,6 @@ export function App() {
       const pinnedIds = updated.filter((t) => t.isQuickPinned).map((t) => t.id);
       localStorage.setItem("maestro_user_quick_pins", JSON.stringify(pinnedIds));
       localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
-      DatabaseService.saveTerm(newTerm);
       recordBetaUsage("term");
       return updated;
     });
@@ -661,14 +661,10 @@ export function App() {
     });
   };
 
-  const handleUpdateTerm = (updatedTerm: Term) => {
+  const handleUpdateTerm = async (updatedTerm: Term) => {
     const clean = sanitizeTerm(updatedTerm);
-    setAllTerms((prev) => {
-      const updated = prev.map((t) => (t.id === clean.id ? clean : t));
-      localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
-      DatabaseService.saveTerm(clean);
-      return updated;
-    });
+    await DatabaseService.saveTerm(clean);
+    setAllTerms((prev) => prev.map((term) => (term.id === clean.id ? clean : term)));
     if (selectedTermForDetail?.id === clean.id) {
       setSelectedTermForDetail(clean);
     }
@@ -703,22 +699,24 @@ export function App() {
     return res;
   };
 
-  const handleAddTerm = (newTermData: Omit<Term, "id">) => {
+  const handleAddTerm = async (newTermData: Omit<Term, "id">) => {
     const newTerm: Term = {
       ...newTermData,
       id: `custom-${Date.now()}`,
     };
 
     if (userRole === "admin") {
-      setAllTerms((prev) => {
-        const merged = deduplicateAndMergeTerms([newTerm, ...prev], {
-          mergeCrossDomain: true,
-          mergeNearVariants: true,
-        }).terms;
-        localStorage.setItem("maestro_all_terms", JSON.stringify(merged));
-        return merged;
+      const mergedResult = deduplicateAndMergeTerms([newTerm, ...allTerms], {
+        mergeCrossDomain: true,
+        mergeNearVariants: true,
       });
-      DatabaseService.saveTerm(newTerm);
+      const savedTermId = mergedResult.idRemap[newTerm.id] || newTerm.id;
+      const savedTerm = mergedResult.terms.find((term) => term.id === savedTermId);
+      if (!savedTerm) {
+        throw new Error("The new term was not present in the deduplicated glossary.");
+      }
+      await DatabaseService.saveTerm(savedTerm);
+      setAllTerms(mergedResult.terms);
       recordBetaUsage("term");
 
       const newNotification: NotificationItem = {
@@ -941,12 +939,9 @@ export function App() {
     setNewsArticles((prev) => prev.filter((a) => a.id !== artId));
   };
 
-  const handleDeleteTerm = (termId: string) => {
-    setAllTerms((prev) => {
-      const updated = prev.filter((t) => t.id !== termId);
-      localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
-      return updated;
-    });
+  const handleDeleteTerm = async (termId: string) => {
+    await DatabaseService.deleteTerm(termId);
+    setAllTerms((prev) => prev.filter((term) => term.id !== termId));
   };
 
   const handleDeleteAllImportedTerms = () => {
@@ -1057,24 +1052,34 @@ export function App() {
     setNotifications((prev) => [newNotif, ...prev]);
   };
 
-  const handleUpdateTermDomain = (termId: string, newDomain: Term["domain"]) => {
-    setAllTerms((prev) => {
-      const updated = prev.map((t) =>
-        t.id === termId ? { ...t, domain: newDomain } : t
+  const handleUpdateTermDomain = async (termId: string, newDomain: Term["domain"]) => {
+    const term = allTerms.find((item) => item.id === termId);
+    if (!term) return;
+    const updatedTerm = { ...term, domain: newDomain };
+    try {
+      await DatabaseService.saveTerm(updatedTerm);
+      setAllTerms((prev) => prev.map((item) => item.id === termId ? updatedTerm : item));
+    } catch (error) {
+      reportTermPersistenceError(
+        language === "es" ? "No se pudo guardar el dominio del término." : "Could not save the term domain.",
+        error
       );
-      localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
-      return updated;
-    });
+    }
   };
 
-  const handleUpdateTermPos = (termId: string, newPos: string) => {
-    setAllTerms((prev) => {
-      const updated = prev.map((t) =>
-        t.id === termId ? { ...t, pos: newPos } : t
+  const handleUpdateTermPos = async (termId: string, newPos: string) => {
+    const term = allTerms.find((item) => item.id === termId);
+    if (!term) return;
+    const updatedTerm = { ...term, pos: newPos };
+    try {
+      await DatabaseService.saveTerm(updatedTerm);
+      setAllTerms((prev) => prev.map((item) => item.id === termId ? updatedTerm : item));
+    } catch (error) {
+      reportTermPersistenceError(
+        language === "es" ? "No se pudo guardar la parte de la oración." : "Could not save the part of speech.",
+        error
       );
-      localStorage.setItem("maestro_all_terms", JSON.stringify(updated));
-      return updated;
-    });
+    }
   };
 
   const handleClearAllFavorites = () => {
@@ -1088,7 +1093,7 @@ export function App() {
     });
   };
 
-  const handleBulkImportTerms = (newTerms: Term[]) => {
+  const handleBulkImportTerms = async (newTerms: Term[]) => {
     const taggedBatch = newTerms.map((nt) =>
       sanitizeTerm({
         ...nt,
@@ -1106,6 +1111,8 @@ export function App() {
       mergeNearVariants: true,
     });
 
+    await DatabaseService.saveTermsBulk(combinedResult.terms);
+
     const userId = currentUser?.id || "u-user";
     const remappedFavs = combinedResult.terms.filter((t) => t.isFavorite).map((t) => t.id);
     const remappedPins = combinedResult.terms.filter((t) => t.isQuickPinned).map((t) => t.id);
@@ -1114,7 +1121,6 @@ export function App() {
 
     setAllTerms(combinedResult.terms);
     localStorage.setItem("maestro_all_terms", JSON.stringify(combinedResult.terms));
-    DatabaseService.saveTermsBulk(combinedResult.terms);
 
     const netAdded = combinedResult.uniqueCount - allTerms.length;
     const duplicatesMerged = newTerms.length - Math.max(0, netAdded);

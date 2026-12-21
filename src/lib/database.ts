@@ -11,9 +11,14 @@ import {
   where,
   orderBy,
   limit,
-  writeBatch,
 } from "firebase/firestore";
 import { db, isFirebaseConfigured } from "./firebase";
+import {
+  deleteGlossaryTerm,
+  fetchGlossaryTerms,
+  saveGlossaryTerm,
+  saveGlossaryTerms,
+} from "./authClient";
 import {
   Term,
   CommunitySuggestion,
@@ -27,7 +32,6 @@ import {
 
 // Collection Names
 const COLLECTIONS = {
-  TERMS: "terms",
   USERS: "users",
   FAVORITES: "favorites",
   EDIT_QUEUE: "edit_queue",
@@ -61,56 +65,25 @@ export const DatabaseService = {
     }
   },
 
-  // Load all terms from Cloud Firestore if available
-  async loadAllTerms(): Promise<Term[] | null> {
-    if (!this.isCloudActive()) return null;
-    try {
-      const q = query(collection(db, COLLECTIONS.TERMS), limit(5000));
-      const snap = await getDocs(q);
-      if (snap.empty) return null;
-      const terms: Term[] = [];
-      snap.forEach((docSnap) => {
-        terms.push(docSnap.data() as Term);
-      });
-      return terms;
-    } catch (err) {
-      console.warn("Cloud loadAllTerms error, reading from local storage:", err);
-      return null;
-    }
+  // Load shared terms through the authenticated server API backed by Firestore.
+  async loadAllTerms(): Promise<Term[]> {
+    return fetchGlossaryTerms();
   },
 
   // Save or update a single term
   async saveTerm(term: Term): Promise<void> {
-    try {
-      if (this.isCloudActive()) {
-        const termRef = doc(db, COLLECTIONS.TERMS, term.id);
-        await setDoc(termRef, {
-          ...term,
-          updatedAt: new Date().toISOString(),
-        }, { merge: true });
-      }
-    } catch (err) {
-      console.warn("Cloud saveTerm error, fell back to local cache:", err);
-    }
+    await saveGlossaryTerm(term);
   },
 
-  // Save multiple terms (bulk import / seed) using chunked batch writes
-  async saveTermsBulk(terms: Term[]): Promise<void> {
-    if (!this.isCloudActive() || terms.length === 0) return;
-    try {
-      const chunkSize = 400; // Firestore allows up to 500 ops per batch
-      for (let i = 0; i < terms.length; i += chunkSize) {
-        const chunk = terms.slice(i, i + chunkSize);
-        const batch = writeBatch(db);
-        for (const term of chunk) {
-          const termRef = doc(db, COLLECTIONS.TERMS, term.id);
-          batch.set(termRef, { ...term, updatedAt: new Date().toISOString() }, { merge: true });
-        }
-        await batch.commit();
-      }
-    } catch (err) {
-      console.warn("Cloud saveTermsBulk error:", err);
-    }
+  // Bulk writes are chunked by the server to stay within Firestore batch limits.
+  async saveTermsBulk(
+    terms: Term[]
+  ): Promise<{ ok: boolean; count: number; updatedAt: string }> {
+    return saveGlossaryTerms(terms);
+  },
+
+  async deleteTerm(id: string): Promise<void> {
+    await deleteGlossaryTerm(id);
   },
 
   // Save or update a Support / Editorial Ticket

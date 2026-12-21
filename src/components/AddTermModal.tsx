@@ -4,8 +4,8 @@ import { Term, DomainType } from "../types";
 interface AddTermModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAddTerm: (term: Omit<Term, "id">) => void;
-  onUpdateTerm?: (term: Term) => void;
+  onAddTerm: (term: Omit<Term, "id">) => void | Promise<void>;
+  onUpdateTerm?: (term: Term) => void | Promise<void>;
   editingTerm?: Term | null;
   defaultDomain?: DomainType;
   defaultQuery?: string;
@@ -31,9 +31,12 @@ export const AddTermModal: React.FC<AddTermModalProps> = ({
   const [contextSentenceSpa, setContextSentenceSpa] = useState("");
   const [culturalNotes, setCulturalNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    setSaveError(null);
     if (editingTerm) {
       setTermEng(editingTerm.termEng || "");
       setAltEng(editingTerm.altEng || "");
@@ -78,50 +81,59 @@ export const AddTermModal: React.FC<AddTermModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!termEng.trim() || !termSpa.trim()) return;
+    if (!termEng.trim() || !termSpa.trim() || isSaving) return;
 
     const tags = tagsInput
       .split(",")
       .map((t) => t.trim().toUpperCase())
       .filter(Boolean);
 
-    if (editingTerm && onUpdateTerm) {
-      onUpdateTerm({
-        ...editingTerm,
-        domain,
-        glossaryId: editingTerm.glossaryId || getGlossaryIdForDomain(domain),
-        termEng: termEng.trim(),
-        altEng: altEng.trim() || undefined,
-        termSpa: termSpa.trim(),
-        altSpa: altSpa.trim() || undefined,
-        pos: pos.trim() || "N.",
-        definition: definition.trim(),
-        contextSentenceEng: contextSentenceEng.trim() || undefined,
-        contextSentenceSpa: contextSentenceSpa.trim() || undefined,
-        culturalNotes: culturalNotes.trim() || undefined,
-        tags: tags.length > 0 ? tags : [domain.toUpperCase()],
-      });
-    } else {
-      onAddTerm({
-        domain,
-        glossaryId: getGlossaryIdForDomain(domain),
-        termEng: termEng.trim(),
-        altEng: altEng.trim() || undefined,
-        termSpa: termSpa.trim(),
-        altSpa: altSpa.trim() || undefined,
-        pos: pos.trim() || "N.",
-        definition: definition.trim(),
-        contextSentenceEng: contextSentenceEng.trim() || undefined,
-        contextSentenceSpa: contextSentenceSpa.trim() || undefined,
-        culturalNotes: culturalNotes.trim() || undefined,
-        tags: tags.length > 0 ? tags : [domain.toUpperCase()],
-        isFavorite: false,
-      });
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      if (editingTerm && onUpdateTerm) {
+        await onUpdateTerm({
+          ...editingTerm,
+          domain,
+          glossaryId: editingTerm.glossaryId || getGlossaryIdForDomain(domain),
+          termEng: termEng.trim(),
+          altEng: altEng.trim() || undefined,
+          termSpa: termSpa.trim(),
+          altSpa: altSpa.trim() || undefined,
+          pos: pos.trim() || "N.",
+          definition: definition.trim(),
+          contextSentenceEng: contextSentenceEng.trim() || undefined,
+          contextSentenceSpa: contextSentenceSpa.trim() || undefined,
+          culturalNotes: culturalNotes.trim() || undefined,
+          tags: tags.length > 0 ? tags : [domain.toUpperCase()],
+        });
+      } else {
+        await onAddTerm({
+          domain,
+          glossaryId: getGlossaryIdForDomain(domain),
+          termEng: termEng.trim(),
+          altEng: altEng.trim() || undefined,
+          termSpa: termSpa.trim(),
+          altSpa: altSpa.trim() || undefined,
+          pos: pos.trim() || "N.",
+          definition: definition.trim(),
+          contextSentenceEng: contextSentenceEng.trim() || undefined,
+          contextSentenceSpa: contextSentenceSpa.trim() || undefined,
+          culturalNotes: culturalNotes.trim() || undefined,
+          tags: tags.length > 0 ? tags : [domain.toUpperCase()],
+          isFavorite: false,
+        });
+      }
+      onClose();
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : "Could not save this term to the server."
+      );
+    } finally {
+      setIsSaving(false);
     }
-
-    onClose();
   };
 
   return (
@@ -298,19 +310,26 @@ export const AddTermModal: React.FC<AddTermModalProps> = ({
             />
           </div>
 
+          {saveError && (
+            <p role="alert" className="text-sm text-error">
+              {saveError}
+            </p>
+          )}
           <div className="flex justify-end gap-md pt-md border-t border-outline-variant/20">
             <button
               type="button"
               onClick={onClose}
+              disabled={isSaving}
               className="px-md py-2 rounded-xl text-on-surface-variant hover:bg-surface-container font-label-sm cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-md py-2 bg-primary text-on-primary hover:bg-primary-container rounded-xl font-label-sm font-semibold shadow-md cursor-pointer"
+              disabled={isSaving}
+              className="px-md py-2 bg-primary text-on-primary hover:bg-primary-container disabled:opacity-60 rounded-xl font-label-sm font-semibold shadow-md cursor-pointer"
             >
-              {editingTerm ? "Update Term" : "Save Term"}
+              {isSaving ? "Saving..." : editingTerm ? "Update Term" : "Save Term"}
             </button>
           </div>
         </form>
