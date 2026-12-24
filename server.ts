@@ -45,6 +45,17 @@ function getOrCreateSigningKey(): string {
 const AUTH_SECRET = getOrCreateSigningKey();
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_COOKIE_NAME = "maestro_session";
+const ADMIN_BOOTSTRAP_SECRET = process.env.ADMIN_BOOTSTRAP_SECRET;
+if (ADMIN_BOOTSTRAP_SECRET && ADMIN_BOOTSTRAP_SECRET.length < 32) {
+  throw new Error("ADMIN_BOOTSTRAP_SECRET must contain at least 32 characters.");
+}
+
+function matchesAdminBootstrapSecret(candidate: unknown): boolean {
+  if (!ADMIN_BOOTSTRAP_SECRET || typeof candidate !== "string") return false;
+  const expectedDigest = crypto.createHash("sha256").update(ADMIN_BOOTSTRAP_SECRET).digest();
+  const candidateDigest = crypto.createHash("sha256").update(candidate).digest();
+  return crypto.timingSafeEqual(expectedDigest, candidateDigest);
+}
 
 const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 const serviceAccount = serviceAccountJson
@@ -86,9 +97,35 @@ interface SharedGlossaryMetadata {
 
 const usersCollection = firestore.collection("users");
 const termsCollection = firestore.collection("terms");
+const aiUsageCollection = firestore.collection("ai_usage");
 const glossaryMetadataRef = firestore.collection("system").doc("glossary");
 const bootstrapMetadataRef = firestore.collection("system").doc("bootstrap");
 const emailIndexCollection = firestore.collection("user_emails");
+const DAILY_AI_REQUEST_LIMIT = Number(process.env.GEMINI_DAILY_REQUEST_LIMIT || 30);
+if (!Number.isInteger(DAILY_AI_REQUEST_LIMIT) || DAILY_AI_REQUEST_LIMIT < 1 || DAILY_AI_REQUEST_LIMIT > 1000) {
+  throw new Error("GEMINI_DAILY_REQUEST_LIMIT must be an integer between 1 and 1000.");
+}
+
+async function consumeDailyAiQuota(userId: string): Promise<boolean> {
+  const usageId = crypto.createHash("sha256").update(userId).digest("hex");
+  const usageRef = aiUsageCollection.doc(usageId);
+  const today = new Date().toISOString().slice(0, 10);
+
+  return firestore.runTransaction(async (transaction) => {
+    const usageSnapshot = await transaction.get(usageRef);
+    const usedToday = usageSnapshot.get("date") === today
+      ? Number(usageSnapshot.get("count") || 0)
+      : 0;
+    if (usedToday >= DAILY_AI_REQUEST_LIMIT) return false;
+
+    transaction.set(usageRef, {
+      date: today,
+      count: usedToday + 1,
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  });
+}
 
 async function getUsers(): Promise<StoredUser[]> {
   const snapshot = await usersCollection.get();
@@ -381,6 +418,25 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
       return res.status(403).json({ error: "Administrator privileges required" });
     }
     return next();
+  });
+}
+
+function requireAiQuota(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  return requireAuth(req, res, () => {
+    if (!req.authUser) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+
+    return consumeDailyAiQuota(req.authUser.id).then((allowed) => {
+      if (!allowed) {
+        return res.status(429).json({
+          error: "Daily AI request limit reached. Please try again tomorrow.",
+          limit: DAILY_AI_REQUEST_LIMIT,
+        });
+      }
+      res.setHeader("X-RateLimit-Limit", String(DAILY_AI_REQUEST_LIMIT));
+      return next();
+    }).catch(next);
   });
 }
 
@@ -694,6 +750,7 @@ async function startServer() {
       password,
       certTitle,
       primaryDomain,
+      bootstrapSecret,
     } = req.body || {};
 
     if (typeof name !== "string" || typeof email !== "string" || typeof password !== "string") {
@@ -748,6 +805,9 @@ async function startServer() {
       const isClaimingInitialAdmin =
         (!bootstrapSnapshot.exists || bootstrapSnapshot.get("adminClaimed") !== true) &&
         !existingAdmin;
+      if (isClaimingInitialAdmin && !matchesAdminBootstrapSecret(bootstrapSecret)) {
+        return { error: "bootstrap-secret" as const };
+      }
       if (isClaimingInitialAdmin && password.length < 8) {
         return { error: "initial-admin-password" as const };
       }
@@ -799,6 +859,11 @@ async function startServer() {
       if (registration.error === "duplicate") {
         return res.status(409).json({
           error: "An account with this email already exists. Please sign in instead.",
+        });
+      }
+      if (registration.error === "bootstrap-secret") {
+        return res.status(403).json({
+          error: "Initial administrator registration requires a valid bootstrap secret.",
         });
       }
       return res.status(400).json({
@@ -1217,10 +1282,10 @@ async function startServer() {
   }));
 
   // AI Term translation & Interpreter breakdown
-  app.post("/api/gemini/translate", async (req, res) => {
+  app.post("/api/gemini/translate", requireAiQuota, async (req: AuthenticatedRequest, res) => {
     const { text, domain = "General", sourceLang = "English", targetLang = "Spanish" } = req.body;
-    if (!text) {
-      return res.status(400).json({ error: "Text is required" });
+    if (typeof text !== "string" || !text.trim() || text.length > 2000) {
+      return res.status(400).json({ error: "Text is required and must not exceed 2000 characters." });
     }
 
     const apiKey = process.env.GEMINI_API_KEY;
@@ -1296,10 +1361,10 @@ Return JSON with:
   });
 
   // AI TTS Pronunciation (Gemini Free Tier)
-  app.post("/api/gemini/tts", async (req, res) => {
+  app.post("/api/gemini/tts", requireAiQuota, async (req: AuthenticatedRequest, res) => {
     const { text, voiceName = "Kore" } = req.body;
-    if (!text) {
-      return res.status(400).json({ error: "Text is required" });
+    if (typeof text !== "string" || !text.trim() || text.length > 1000) {
+      return res.status(400).json({ error: "Text is required and must not exceed 1000 characters." });
     }
 
     const apiKey = process.env.GEMINI_API_KEY;
@@ -1368,6 +1433,7 @@ Return JSON with:
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
+    app.get(["/server.cjs", "/server.cjs.map"], (_req, res) => res.sendStatus(404));
     app.use(express.static(distPath));
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));

@@ -42,6 +42,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [regConfirmEmail, setRegConfirmEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
   const [regConfirmPassword, setRegConfirmPassword] = useState("");
+  const [regBootstrapSecret, setRegBootstrapSecret] = useState("");
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [regCert, setRegCert] = useState("");
   const [regDomain, setRegDomain] = useState("Legal");
@@ -129,6 +130,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
       return;
     }
 
+    if (isClaimingInitialAdmin && !regBootstrapSecret.trim()) {
+      setRegError(
+        language === "es"
+          ? "Se requiere la clave de configuración inicial proporcionada por el administrador del servidor."
+          : "The server administrator's bootstrap secret is required for initial setup."
+      );
+      return;
+    }
+
     const minPwdLen = isClaimingInitialAdmin ? 8 : 6;
     if (!regPassword || regPassword.length < minPwdLen) {
       setRegError(
@@ -154,6 +164,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         name: regName.trim(),
         email: regEmail.trim(),
         password: regPassword,
+        bootstrapSecret: isClaimingInitialAdmin ? regBootstrapSecret : undefined,
         certTitle: regCert.trim() || undefined,
         primaryDomain: regDomain,
       });
@@ -161,6 +172,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       if (rememberMe) {
         localStorage.setItem("maestro_remember_email", user.email);
       }
+      setRegBootstrapSecret("");
       setIsSuccess(true);
       setTimeout(() => {
         onLoginSuccess(user);
@@ -339,10 +351,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   </span>
                   <span className="opacity-90">
                     {language === "es"
-                      ? "El primer usuario registrado en esta instancia recibirá automáticamente permisos de Superadministrador. Los siguientes usuarios se registrarán como colaboradores."
-                      : "The first account registered on this instance automatically receives Superadmin privileges. Subsequent sign-ups register as community interpreters."}
+                      ? "El primer Superadministrador solo se puede crear con la clave secreta de configuración definida por el administrador del servidor."
+                      : "The first Superadmin can only be created with the bootstrap secret configured by the server administrator."}
                   </span>
                 </div>
+              </div>
+            )}
+
+            {isClaimingInitialAdmin && (
+              <div>
+                <label className="text-xs font-bold text-on-surface-variant block mb-1">
+                  {language === "es" ? "Clave secreta de configuración inicial" : "Administrator Bootstrap Secret"} *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="off"
+                  value={regBootstrapSecret}
+                  onChange={(e) => setRegBootstrapSecret(e.target.value)}
+                  className="w-full bg-surface-container px-3.5 py-2.5 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:outline-none focus:ring-2 focus:ring-primary font-medium"
+                />
               </div>
             )}
 

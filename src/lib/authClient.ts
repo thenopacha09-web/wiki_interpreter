@@ -88,6 +88,7 @@ export async function registerAccount(payload: {
   name: string;
   email: string;
   password: string;
+  bootstrapSecret?: string;
   certTitle?: string;
   primaryDomain?: string;
 }): Promise<{ user: User; token: string }> {
@@ -97,6 +98,40 @@ export async function registerAccount(payload: {
   });
   setInMemoryAuthToken(res.token);
   return res;
+}
+
+export interface AiTermBreakdown {
+  termEng?: string;
+  termSpa?: string;
+  altTranslations?: string[];
+  partOfSpeech?: string;
+  definition?: string;
+  contextSentenceEng?: string;
+  contextSentenceSpa?: string;
+  culturalNotes?: string;
+  regionalTags?: string[];
+}
+
+export async function requestAiTranslation(payload: {
+  text: string;
+  domain: string;
+  sourceLang: string;
+  targetLang: string;
+}): Promise<{ result: AiTermBreakdown; source: string }> {
+  return apiFetch("/api/gemini/translate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function requestAiSpeech(payload: {
+  text: string;
+  voiceName: string;
+}): Promise<{ audio?: string }> {
+  return apiFetch("/api/gemini/tts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function logoutSession(): Promise<void> {

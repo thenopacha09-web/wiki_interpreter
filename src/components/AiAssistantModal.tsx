@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { Term } from "../types";
 import { recordBetaUsage } from "../lib/firebase";
+import { requestAiSpeech, requestAiTranslation } from "../lib/authClient";
+import type { AiTermBreakdown } from "../lib/authClient";
 
 interface AiAssistantModalProps {
   isOpen: boolean;
@@ -26,7 +28,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [inputText, setInputText] = useState("");
   const [domain, setDomain] = useState<"Legal" | "Medical" | "Technical" | "Financial" | "Social" | "General">("Legal");
   const [isLoading, setIsLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<AiTermBreakdown | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [addedSuccess, setAddedSuccess] = useState(false);
@@ -51,21 +53,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     setAddedSuccess(false);
 
     try {
-      const res = await fetch("/api/gemini/translate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: query,
-          domain: selectedDomain,
-          sourceLang: "English",
-          targetLang: "Spanish",
-        }),
+      const data = await requestAiTranslation({
+        text: query,
+        domain: selectedDomain,
+        sourceLang: "English",
+        targetLang: "Spanish",
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Unable to complete AI interpretation analysis.");
-      }
       if (data.result) {
         setResult(data.result);
       } else {
@@ -83,12 +77,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     if (!textToSpeak) return;
     setIsPlayingAudio(true);
     try {
-      const res = await fetch("/api/gemini/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: textToSpeak, voiceName: "Kore" }),
-      });
-      const data = await res.json();
+      const data = await requestAiSpeech({ text: textToSpeak, voiceName: "Kore" });
       if (data.audio) {
         const audio = new Audio(`data:audio/wav;base64,${data.audio}`);
         await audio.play();
@@ -232,6 +221,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 className="w-full bg-surface-container border border-outline-variant/40 rounded-2xl pl-12 pr-4 py-3.5 text-base font-medium text-on-surface placeholder:text-on-surface-variant/50 focus:outline-none focus:ring-2 focus:ring-primary focus:bg-surface-container-lowest transition-all shadow-2xs"
               />
             </div>
+            <p role="note" className="mt-2 text-xs text-on-surface-variant">
+              El texto se envía a Google Gemini para generar el análisis. No incluyas datos personales ni información confidencial; anonimiza el texto antes de enviarlo.
+              {" "}
+              Text is sent to Google Gemini for analysis. Do not include personal or confidential information; anonymize it before submitting.
+            </p>
           </div>
 
           {/* Quick 1-Click Interpreter Samples */}
